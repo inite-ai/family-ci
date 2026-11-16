@@ -12,7 +12,7 @@ import { after, describe, it } from 'node:test';
 
 import { check } from '../lib/checks.mjs';
 import { loadRepo } from '../lib/repo.mjs';
-import { blockedAgents, namesSitemap, sites } from '../lib/seo-rules.mjs';
+import { agentPathProblems, blockedAgents, namesSitemap, sites } from '../lib/seo-rules.mjs';
 
 const agents = (text, o) => blockedAgents(text, o).map((b) => b.agent);
 
@@ -161,5 +161,24 @@ describe('the rules in check', () => {
       }),
     );
     assert.equal(r['seo-llms-txt'].status, 'debt');
+  });
+});
+
+describe('seo-agent-paths', () => {
+  it('a next-intl middleware whose matcher reaches /mcp and /.well-known is refused', () => {
+    const mw = "import createMiddleware from 'next-intl/middleware';\nexport default createMiddleware(routing);\nexport const config = { matcher: ['/((?!api|_next|.*\\..*).*)'] };\n";
+    assert.match(agentPathProblems('middleware.ts', mw)[0], /reaches \.well-known, mcp, llms\.txt/);
+  });
+  it('isAgentPath first, or a matcher that excludes them, passes; a middleware without locales is not the rule\'s', () => {
+    assert.deepEqual(agentPathProblems('proxy.ts', "import { isAgentPath } from '@inite/routing/agent-paths';\nconst locales = ['en'];\nif (isAgentPath(p)) return next();"), []);
+    assert.deepEqual(agentPathProblems('middleware.ts', "const locales=['en'];export const config = { matcher: ['/((?!api|_next|mcp|mcp-apps|\\.well-known|llms\\.txt|.*\\..*).*)'] };"), []);
+    assert.deepEqual(agentPathProblems('middleware.ts', 'export function middleware() { return auth(); }'), []);
+  });
+  it('is a warning before its enforce day', () => {
+    const dir = repoWith({ ...GOOD, 'middleware.ts': "import createMiddleware from 'next-intl/middleware';\nexport const config = { matcher: ['/((?!_next).*)'] };\n" });
+    const r = Object.fromEntries(check(loadRepo(dir), { only: ['seo-agent-paths'], today: '2026-11-09' }).results.map((x) => [x.id, x]));
+    assert.notEqual(r['seo-agent-paths'].status, 'fail');
+    const later = Object.fromEntries(check(loadRepo(dir), { only: ['seo-agent-paths'], today: '2026-12-16' }).results.map((x) => [x.id, x]));
+    assert.equal(later['seo-agent-paths'].status, 'fail');
   });
 });

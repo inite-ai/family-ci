@@ -13,6 +13,9 @@
 //   audit                                           High/Critical advisories in prod deps fail (.inite/audit-allow.json)
 //   probe <url...> | --family [--issue]             security headers, cookies and exposed paths, from outside
 //   shared-env [--update]                           (in inite-shared) the env names packages/<name>/src read, held in shared-env.json
+//   pin [--update] [--shared <dir>]                 this repo's inite-shared pins; --update moves them to main's head
+//   pin-bump [--only a,b] [--dry]                   (in inite-shared CI) one auto-merging bump PR per family repo behind main
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +29,9 @@ import { runAudit } from '../lib/audit.mjs';
 import { probeSite, report } from '../lib/probe.mjs';
 import { checkSinks, SECURITY, seedSinks } from '../lib/security.mjs';
 import { scanSharedReads, SHARED_ENV } from '../lib/env-rules.mjs';
+import { pinBump, updatePins } from '../lib/bump.mjs';
+import { checkPins, pins } from '../lib/pin.mjs';
+import { sharedAtMain } from '../lib/vendor.mjs';
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flag = (name) => rest.includes(name);
@@ -33,7 +39,7 @@ const opt = (name) => {
   const i = rest.indexOf(name);
   return i > -1 ? rest[i + 1] : null;
 };
-const positional = rest.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--against', '--only', '--today'].includes(rest[i - 1])));
+const positional = rest.filter((a, i) => !a.startsWith('--') && !(i > 0 && ['--against', '--only', '--today', '--shared'].includes(rest[i - 1])));
 
 function fail(msg, code = 1) {
   console.error(msg);
@@ -183,10 +189,51 @@ switch (cmd) {
     if (!flag('--issue') && results.some((r) => r.problems.length)) process.exit(1);
     break;
   }
+  case 'pin': {
+    const repo = loadRepo();
+    const found = pins(repo);
+    if (!found.length) {
+      console.log('no inite-shared pin here');
+      break;
+    }
+    for (const p of found) console.log(`${p.kind.padEnd(9)} ${p.what} ${p.sha.slice(0, 7)}`);
+    if (flag('--check')) {
+      // For a repo outside the family gate (a vendored books site): fail when a copy lags main.
+      const { problems, notes } = checkPins(repo);
+      for (const n of notes) console.log(`  ${n}`);
+      for (const p of problems) console.error(`  ✗ ${p}`);
+      if (problems.length) process.exit(1);
+      break;
+    }
+    if (!flag('--update')) break;
+    const given = opt('--shared');
+    const shared = given ? { dir: path.resolve(given), commit: null } : sharedAtMain();
+    if (given) {
+      execFileSync('git', ['fetch', '-q', 'origin', 'main'], { cwd: shared.dir });
+      shared.commit = execFileSync('git', ['rev-parse', 'FETCH_HEAD'], { cwd: shared.dir, encoding: 'utf8' }).trim();
+    }
+    const moved = updatePins(repo.root, shared.dir, shared.commit);
+    console.log(moved.length ? `moved to ${shared.commit.slice(0, 7)}: ${moved.join(', ')}` : `already at ${shared.commit.slice(0, 7)}`);
+    break;
+  }
+  case 'pin-bump': {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const sharedRoot = path.resolve(here, '../../..');
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: sharedRoot, encoding: 'utf8' }).trim();
+    const only = opt('--only')?.split(',') ?? null;
+    const { plan, results } = pinBump({ family: FAMILY, shared: sharedRoot, head, only, dry: flag('--dry') });
+    const lines = [`## Pin bumps to ${head.slice(0, 7)}`, ''];
+    for (const r of results) lines.push(`- ${r.repo}: ${r.status}${r.pr ? ` #${r.pr}` : ''}${r.auto ? ` (auto-merge ${r.auto})` : ''}${r.error ? ` - ${r.error}` : ''}`);
+    for (const s of plan.skipped) lines.push(`- ${s.repo}: skipped, ${s.why}`);
+    for (const c of plan.current) lines.push(`- ${c.repo}: ${c.why}`);
+    console.log(lines.join('\n'));
+    if (results.some((r) => r.status === 'failed')) process.exit(1);
+    break;
+  }
   case 'rules':
     for (const r of RULES) console.log(`${r.id.padEnd(18)} ${r.profiles.join('/').padEnd(18)} ${r.what}`);
     break;
   default:
-    fail('usage: inite-standards check|lint|sizes|security|audit|probe|protection|ci-verdict|drift|rules|profile|pm|command|deploy-workflows', 2);
+    fail('usage: inite-standards check|lint|sizes|security|audit|probe|protection|ci-verdict|drift|rules|profile|pm|command|deploy-workflows|pin|pin-bump', 2);
 }
 

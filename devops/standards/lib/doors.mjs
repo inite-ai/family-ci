@@ -20,7 +20,7 @@
 // .inite/standards.json `host.ops` as { "file.yml": "<why, 8+ characters>" }.
 // An ops workflow that starts containers, migrates or seeds is not read-only.
 import { declaredDeploys, hostDoors } from './repo.mjs';
-import { deployProblems, reachesHost, selfHostedJob, stagingTouchesDb, triggers } from './workflows.mjs';
+import { branchPush, deployProblems, reachesHost, selfHostedJob, stagingTouchesDb, triggers } from './workflows.mjs';
 
 const STAGING = 'dispatch-only staging';
 const WRITES = /\b(?:docker[- ]compose\b[^\n]*\bup\b|docker\s+run\b|migrate\s+(?:deploy|resolve)\b|db\s+push\b|seed\b)/;
@@ -71,21 +71,30 @@ export const DOOR_RULE = {
 // run was cancelled. A pull request is anyone's branch and any amount of work;
 // the host's runner is there to deploy. Not debt: a repo moves the job to
 // `ubuntu-latest` (private packages through a token, as ci.yml does).
+// A push to a work branch is the same: anyone's branch, any amount of work.
+// A push filtered to main/master or to tags is a release or a deploy.
 const PR_EVENTS = ['pull_request', 'pull_request_target'];
+
+/** The events of a workflow that run anyone's branch: pull requests, a push to a work branch. */
+export function branchEvents(text) {
+  const on = triggers(text);
+  const out = PR_EVENTS.filter((e) => on.has(e));
+  if (branchPush(text)) out.push('push to a work branch');
+  return out;
+}
 
 /** Problems of one workflow under ci-off-the-host, by its name and text. */
 export function prOnHostProblems(name, text) {
-  const on = triggers(text);
-  const pr = PR_EVENTS.filter((e) => on.has(e));
-  if (!pr.length || !selfHostedJob(text)) return [];
-  return [`${name}: runs on ${pr.join(', ')} with a job on a self-hosted runner, the production host; a pull request runs on GitHub's runners (runs-on: ubuntu-latest)`];
+  const events = branchEvents(text);
+  if (!events.length || !selfHostedJob(text)) return [];
+  return [`${name}: runs on ${events.join(', ')} with a job on a self-hosted runner, the production host; branch work runs on GitHub's runners (runs-on: ubuntu-latest)`];
 }
 
 export const PR_HOST_RULE = {
   id: 'ci-off-the-host',
   profiles: ['next', 'node', 'python'],
   debtable: () => false,
-  what: "a workflow a pull request starts runs on GitHub's runners, never on the production host's self-hosted runner",
+  what: "a workflow a pull request or a push to a work branch starts runs on GitHub's runners, never on the production host's self-hosted runner",
   run(repo) {
     const out = [];
     for (const f of repo.files.filter((x) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(x))) {

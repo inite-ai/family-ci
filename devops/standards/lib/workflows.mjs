@@ -31,6 +31,72 @@ export function triggers(text) {
 }
 
 /**
+ * The body of one event under the top-level `on:` map, as lines (empty for a
+ * bare event, a list form or a scalar form: those carry no filters).
+ */
+function eventBody(text, event) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => /^(?:on|"on"|'on'|true)\s*:\s*(#.*)?$/.test(l));
+  if (at < 0) return [];
+  const body = [];
+  let indent = null;
+  let inside = false;
+  for (const line of lines.slice(at + 1)) {
+    if (/^\s*(#.*)?$/.test(line)) continue;
+    if (!/^\s/.test(line)) break;
+    const lead = line.match(/^\s*/)[0].length;
+    if (indent === null) indent = lead;
+    if (lead === indent) {
+      inside = new RegExp(`^\\s*${event}\\s*:`).test(line);
+      continue;
+    }
+    if (inside) body.push(line);
+  }
+  return body;
+}
+
+/** The values of `key:` in an event body, inline `[a, b]` or a `- a` block. */
+function filterValues(body, key) {
+  const at = body.findIndex((l) => new RegExp(`^\\s*${key}\\s*:`).test(l));
+  if (at < 0) return null;
+  const inline = body[at].replace(/^[^:]+:\s*/, '').replace(/\s+#.*$/, '').trim();
+  if (inline) {
+    return inline
+      .replace(/^\[|\]$/g, '')
+      .split(',')
+      .map((s) => s.trim().replace(/^["']|["']$/g, ''))
+      .filter(Boolean);
+  }
+  const lead = body[at].match(/^\s*/)[0].length;
+  const out = [];
+  for (const line of body.slice(at + 1)) {
+    if (line.match(/^\s*/)[0].length <= lead) break;
+    const m = /^\s*-\s*["']?([^"'#\s]+)/.exec(line);
+    if (m) out.push(m[1]);
+  }
+  return out;
+}
+
+const MAIN = new Set(['main', 'master']);
+
+/**
+ * Does a push to a work branch start this workflow? A push filtered to
+ * main/master, or to tags only, is a release or a deploy; any other push
+ * (no filter, other branches, branches-ignore) runs on anyone's branch, the
+ * same as a pull request.
+ */
+export function branchPush(text) {
+  if (!triggers(text).has('push')) return false;
+  const body = eventBody(text, 'push');
+  const branches = filterValues(body, 'branches');
+  if (branches) return branches.some((b) => !MAIN.has(b));
+  if (filterValues(body, 'branches-ignore')) return true;
+  // Tags only: a release.
+  if (filterValues(body, 'tags')) return false;
+  return true;
+}
+
+/**
  * The shared workflows a workflow calls: from inite-ai/inite-shared, or
  * from inite-ai/family-ci, its public mirror (public repos cannot call a
  * private repo's reusable workflow; devops/standards/sync-family-ci.sh).

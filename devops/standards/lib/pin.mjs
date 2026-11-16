@@ -14,6 +14,14 @@ import path from 'node:path';
 import { git } from './repo.mjs';
 
 export const MAX_DAYS = 7;
+/**
+ * Commits a pin may lag main's head, whatever the days: a vendored copy
+ * 149 commits behind (mikefluff, 08.11.2026) predated two protocol
+ * revisions while still inside a week of a busy shared repo.
+ */
+export const MAX_BEHIND = 40;
+/** Until this day the commit cap only warns, so no repo turns red the day it lands. */
+export const BEHIND_FROM = '2026-11-23';
 const SHARED = 'inite-ai/inite-shared';
 
 export function pins(repo) {
@@ -72,10 +80,15 @@ function askSubmodule(root, sha) {
   }
 }
 
-export function verdict(pin, answer) {
+export function verdict(pin, answer, today = new Date().toISOString().slice(0, 10)) {
   if (!answer) return { ok: true, note: `${pin.what}: could not ask inite-shared whether ${pin.sha.slice(0, 7)} is current` };
   if (answer.status === 'identical') return { ok: true };
   if (answer.status !== 'ahead') return { ok: false, problem: `${pin.what}: ${pin.sha.slice(0, 7)} is not on inite-shared's main` };
+  if (typeof answer.behindBy === 'number' && answer.behindBy > MAX_BEHIND) {
+    const what = `${pin.what}: ${pin.sha.slice(0, 7)} is ${answer.behindBy} commits behind inite-shared's main (at most ${MAX_BEHIND}); re-vendor with \`inite-standards pin --update\``;
+    if (today < BEHIND_FROM) return { ok: true, note: `${what} (fails from ${BEHIND_FROM})` };
+    return { ok: false, problem: what };
+  }
   if (answer.days !== null && answer.days > MAX_DAYS) {
     return { ok: false, problem: `${pin.what}: ${pin.sha.slice(0, 7)} is ${answer.behindBy} commit(s) and ${Math.round(answer.days)} days behind inite-shared's main (at most ${MAX_DAYS})` };
   }

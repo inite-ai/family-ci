@@ -250,6 +250,10 @@ describe('remote verdicts', () => {
     assert.equal(verdict(pin, { status: 'ahead', behindBy: 3, days: 2 }).ok, true);
     assert.equal(verdict(pin, { status: 'ahead', behindBy: 30, days: 12 }).ok, false);
     assert.equal(verdict(pin, null).ok, true);
+    // 149 commits behind inside a week (mikefluff's vendored core) is still a lag.
+    assert.match(verdict(pin, { status: 'ahead', behindBy: 149, days: 5 }, '2026-11-23').problem, /149 commits behind .*at most 40/);
+    // Before the cap's day it is a note, not a failure.
+    assert.equal(verdict(pin, { status: 'ahead', behindBy: 149, days: 5 }, '2026-11-10').ok, true);
   });
 });
 

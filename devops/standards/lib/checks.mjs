@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { ANALYTICS_RULES } from './analytics-rules.mjs';
 import { API_RULES } from './api-rules.mjs';
 import { AUTH_RULES } from './auth-rules.mjs';
 import { DEPLOY_RULES } from './deploy-rules.mjs';
@@ -281,6 +282,8 @@ export const RULES = [
   ...SEO_RULES,
   // Errors as application/problem+json, RFC 9457 (lib/api-rules.mjs, 06.11.2026).
   ...API_RULES,
+  // Analytics and the cookie banner from @inite/landing/consent (lib/analytics-rules.mjs, 15.11.2026).
+  ...ANALYTICS_RULES,
 ];
 
 /**

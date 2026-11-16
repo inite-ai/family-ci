@@ -8,7 +8,7 @@ implementation, and it is not a workspace package on purpose: a new
 | Path | What |
 |---|---|
 | `bin/inite-standards.mjs` | the CLI: `check`, `lint`, `sizes`, `protection`, `ci-verdict`, `drift`, `rules` |
-| `lib/` | the rules (`checks.mjs`), the ratchets, the pin, secrets, workflow reading, GitHub reads, what a deploy may remove on the shared host (`host-safety.mjs`), every door to the host gated (`doors.mjs`), the env contract (`env-rules.mjs`, with `lib/shared-env.json`: the names the shared packages read), what a site shows search engines and assistants (`seo-rules.mjs`), how an API answers an error (`api-rules.mjs`) |
+| `lib/` | the rules (`checks.mjs`), the ratchets, the pin, secrets, workflow reading, GitHub reads, what a deploy may remove on the shared host (`host-safety.mjs`), every door to the host gated (`doors.mjs`), the env contract (`env-rules.mjs`, with `lib/shared-env.json`: the names the shared packages read), what a site shows search engines and assistants (`seo-rules.mjs`), how an API answers an error (`api-rules.mjs`), analytics and the cookie banner from `@inite/landing/consent` (`analytics-rules.mjs`) |
 | `family/family.sh` | the wrapper every repo carries as `scripts/family.sh`, byte for byte |
 | `family/gate.sh` | the one list of checks: pre-commit (`GATE_SCOPE=commit`) and CI (full) |
 | `family/release.sh` | CalVer GitHub release of main's head, the only thing that deploys |
@@ -52,6 +52,42 @@ on GitHub's runners, never on the host's self-hosted one: `ci-off-the-host`,
 never debt (06.11.2026, an E2E build on a pull request swapped the production
 host to a stop). It warns until its `enforce` date in family.json.
 
+## Brain in the registry
+
+The weekly drift report also holds the family registry
+(`packages/landing/src/ecosystem.ts`) to the code: a member lists `brain` in
+`uses` exactly when one of its repos depends on `@inite/knowledge` (a
+`package.json` it tracks, or a vendored tarball). family.json names each
+repo's member (`member`). It is a drift check (`lib/registry.mjs`, column
+`brain-registry`), not a rule of `check`: it reads the product repo and the
+registry at once, and the copy of this directory a product's hook fetches
+carries no registry.
+
+## Pins follow main
+
+A repo carries inite-shared as a submodule or as vendored tarballs
+(`vendor/inite-<pkg>-<version>-<sha>.tgz`), and `shared-pin` fails a pin more
+than 7 days behind main. Nobody moves them by hand:
+
+- `.github/workflows/pin-bump.yml` (GitHub's runners) runs after a push to
+  main that changes `packages/`, daily, and by hand. Each family repo behind
+  main gets one PR on `chore/inite-shared-pin`, opened or refreshed, with
+  GitHub auto-merge on: it lands when that repo's required checks pass, never
+  around them. A red bump stays open and is listed in the Monday drift report.
+- A repo whose `pull_request` or `push` workflows run on a self-hosted runner
+  is skipped (the bump would build on the production host); move its tests
+  to GitHub's runners and it is bumped like the rest.
+- In a repo, by hand: `sh scripts/family.sh standards pin` lists the pins,
+  `... pin --update` moves them to main's head. Tarballs are re-packed by
+  `lib/vendor.mjs`, which keeps each tarball's subset and exports and builds
+  against the package's own dependencies; it replaces the per-repo
+  `scripts/sync-inite-shared.mjs` copies.
+
+The workflow needs `FAMILY_PIN_TOKEN` on inite-shared: a fine-grained token
+(owner inite-ai, the family repos, Contents and Pull requests: Read and
+write, Metadata: Read) or a GitHub App with the same permissions. Each
+family repo needs "Allow auto-merge" on (Settings, General).
+
 ## API errors: application/problem+json
 
 `api-errors-problem-json` (`lib/api-rules.mjs`) lists every route handler
@@ -80,3 +116,16 @@ the source of truth; private repos keep calling inite-shared. After a change
 here merges, run `sh devops/standards/sync-family-ci.sh` from a clean main
 (`--dry` first). The checker accepts either path. Nothing secret lives in
 what is mirrored.
+
+## Analytics and the cookie banner: @inite/landing/consent
+
+`analytics-shared-consent` (`lib/analytics-rules.mjs`, owner's decision
+15.11.2026) lists every hand-rolled tag loader in a `next` or `node` repo's
+sources (gtag/js, GTM, Yandex Metrica, the Meta pixel), and a repo that reads
+an analytics id (`NEXT_PUBLIC_GA_MEASUREMENT_ID`, `NEXT_PUBLIC_YM_ID`, ...)
+without importing `@inite/landing/consent`. The module holds inite.ai's rules:
+the regions asked first, Consent Mode v2 defaults, Metrica and the pixel gated
+on an answer, the CSP hosts. A site names only its ids. A copy of the family
+bootstrap served as a file passes; a loader that must stay says why on its line
+or the one above: `analytics-loader: <reason>`. Warns until 31.12.2026, and a
+repo may record it as debt until the same day.

@@ -10,6 +10,8 @@ import path from 'node:path';
 import { check, FAMILY } from './checks.mjs';
 import { gh, lastRelease, protectionProblems, readProtection } from './remote.mjs';
 import { loadRepo } from './repo.mjs';
+import { bumpPrState } from './bump.mjs';
+import { applyRegistry, readRegistry, usesKnowledge } from './registry.mjs';
 
 export const TITLE = 'Family drift report';
 const ORG = 'inite-ai';
@@ -23,9 +25,11 @@ export function auditRepo(name, workdir) {
   const row = { name, results: [], notes: [], protection: [], release: null, error: null };
   try {
     clone(name, dir);
-    const out = check(loadRepo(dir));
+    const repo = loadRepo(dir);
+    const out = check(repo);
     row.results = out.results;
     row.notes = out.notes;
+    row.knowledge = usesKnowledge(repo);
   } catch (err) {
     row.error = `could not clone or check: ${String(err.stderr ?? err.message).split('\n')[0]}`;
   }
@@ -35,6 +39,7 @@ export function auditRepo(name, workdir) {
     row.protection = [`could not read protection: ${String(err.message).split('\n')[0]}`];
   }
   row.release = lastRelease(`${ORG}/${name}`);
+  row.bump = bumpPrState(name);
   return row;
 }
 
@@ -61,6 +66,7 @@ export function renderReport(rows, when = new Date()) {
     const items = [
       ...(r.error ? [r.error] : []),
       ...r.protection,
+      ...(r.bump?.red ? [`pin bump #${r.bump.number} is red: its checks fail at inite-shared's head; fix it so it can merge itself`] : []),
       ...r.results.filter((x) => x.status === 'fail').flatMap((x) => x.problems.map((p) => `${x.id}: ${p}`)),
     ];
     if (!items.length) continue;
@@ -87,6 +93,9 @@ export function drift({ issue = false, only = null } = {}) {
   } finally {
     fs.rmSync(workdir, { recursive: true, force: true });
   }
+  // Brain in the registry against @inite/knowledge in the repos (lib/registry.mjs).
+  const registry = readRegistry();
+  if (registry !== null) applyRegistry(rows, FAMILY.repos, registry);
   const own = FAMILY.repos.filter((r) => r.own).map((r) => `- **${r.repo}** ${r.own}`);
   const body = renderReport(rows) + (own.length ? `\n## Outside the family gate\n${own.join('\n')}\n` : '');
   if (!issue) return { body, rows };

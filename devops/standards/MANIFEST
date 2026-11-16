@@ -2,9 +2,11 @@ bin/inite-standards.mjs
 family/family.sh
 family/gate.sh
 family/release.sh
+lib/analytics-rules.mjs
 lib/api-rules.mjs
 lib/audit.mjs
 lib/auth-rules.mjs
+lib/bump.mjs
 lib/checks.mjs
 lib/deploy-rules.mjs
 lib/doors.mjs
@@ -15,12 +17,14 @@ lib/payment-rules.mjs
 lib/pin.mjs
 lib/probe.mjs
 lib/ratchets.mjs
+lib/registry.mjs
 lib/remote.mjs
 lib/repo.mjs
 lib/secrets.mjs
-lib/shared-env.json
 lib/security.mjs
 lib/seo-rules.mjs
+lib/shared-env.json
+lib/vendor.mjs
 lib/workflows.mjs
 security/domains.json
 family.json

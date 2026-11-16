@@ -172,6 +172,16 @@ describe('a pull request is tested off the host', () => {
     // A commented-out runner is not a runner.
     assert.deepEqual(prOnHostProblems('e2e.yml', `on:\n  pull_request:\njobs:\n  e2e:\n    # runs-on: [self-hosted, sfo]\n    runs-on: ubuntu-latest\n`), []);
   });
+  it('a push to a work branch counts as branch work; a push to main or tags is a deploy', () => {
+    const host = job('[self-hosted, sfo]');
+    assert.equal(prOnHostProblems('t.yml', `on:\n  push:\n${host}`).length, 1);
+    assert.equal(prOnHostProblems('t.yml', `on: [push]\n${host}`).length, 1);
+    assert.equal(prOnHostProblems('t.yml', `on:\n  push:\n    branches:\n      - main\n      - 'feat/**'\n${host}`).length, 1);
+    assert.equal(prOnHostProblems('t.yml', `on:\n  push:\n    branches-ignore: [main]\n${host}`).length, 1);
+    assert.deepEqual(prOnHostProblems('d.yml', `on:\n  push:\n    branches: [main]\n    paths:\n      - 'monitoring/**'\n  workflow_dispatch:\n${host}`), []);
+    assert.deepEqual(prOnHostProblems('d.yml', `on:\n  push:\n    branches:\n      - master\n${host}`), []);
+    assert.deepEqual(prOnHostProblems('r.yml', `on:\n  push:\n    tags: ['v*']\n${host}`), []);
+  });
   it('is never carried as debt', () => {
     assert.equal(PR_HOST_RULE.debtable(['anything']), false);
   });

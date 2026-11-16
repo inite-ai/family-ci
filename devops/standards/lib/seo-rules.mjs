@@ -186,6 +186,23 @@ function siteFiles(repo, s) {
   return repo.files.filter((f) => inSite(f) && !others.some((r) => f.startsWith(r)) && SOURCE.test(f) && !SKIP.test(f) && !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f));
 }
 
+const MIDDLEWARE = ['middleware.ts', 'middleware.js', 'proxy.ts', 'proxy.js', 'src/middleware.ts', 'src/middleware.js', 'src/proxy.ts', 'src/proxy.js'];
+
+/**
+ * Problems of one locale middleware's text: it must leave the agent paths
+ * alone (MCP doors, /.well-known, llms.txt), by calling isAgentPath from
+ * @inite/routing/agent-paths or by a matcher that excludes them. A
+ * middleware with no locale in it is not this rule's. Pure, for tests.
+ */
+export function agentPathProblems(name, text) {
+  const code = text.replace(/^\s*\/\/.*$/gm, '');
+  if (!/next-intl|createMiddleware|\blocales?\b|i18n/i.test(code)) return [];
+  if (/\bisAgentPath\s*\(/.test(code)) return [];
+  const matcher = /matcher\s*:\s*(\[[\s\S]*?\]|(['"`])[\s\S]*?\2)/.exec(code)?.[1] ?? '';
+  const missing = [['.well-known', /well-known/], ['mcp', /\bmcp\b/], ['llms.txt', /llms/]].filter(([, re]) => !re.test(matcher)).map(([w]) => w);
+  return missing.length ? [`${name}: the locale middleware reaches ${missing.join(', ')}; call isAgentPath from @inite/routing/agent-paths first, or exclude them in config.matcher`] : [];
+}
+
 export const SEO_RULES = [
   {
     id: 'seo-robots-allows-search',
@@ -214,6 +231,21 @@ export const SEO_RULES = [
       return sites(repo.files)
         .filter((s) => !readSite(repo, s).isPrivate && !s.llms.length)
         .map((s) => `${where(s)}: no llms.txt (public/llms.txt or app/llms.txt/route.ts)`);
+    },
+  },
+  {
+    id: 'seo-agent-paths',
+    profiles: ['next'],
+    what: "a locale middleware leaves /mcp*, /api/mcp*, /mcp-apps/*, /.well-known/* and llms.txt alone (agents and OAuth clients read them as they are)",
+    run(repo) {
+      const out = [];
+      for (const s of sites(repo.files)) {
+        for (const f of MIDDLEWARE.map((m) => `${s.root}${m}`)) {
+          const text = repo.read(f);
+          if (text !== null) out.push(...agentPathProblems(f, text));
+        }
+      }
+      return [...new Set(out)];
     },
   },
   {
