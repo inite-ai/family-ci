@@ -19,6 +19,7 @@ import { DOOR_RULE, PR_HOST_RULE } from './doors.mjs';
 import { ENV_RULES } from './env-rules.mjs';
 import { GATE_RULES } from './gate-rules.mjs';
 import { HOST_RULE } from './host-safety.mjs';
+import { INFRA_CLIENT_RULES } from './infra-clients.mjs';
 import { PAYMENT_RULES } from './payment-rules.mjs';
 import { RUNTIME_CONFIG_RULES } from './runtime-config-rules.mjs';
 import { checkPins } from './pin.mjs';
@@ -271,6 +272,8 @@ export const RULES = [
   ...SECRET_DIFF_RULES,
   // Private packages stay out of public repos (lib/visibility.mjs, 25.12.2026).
   ...VISIBILITY_RULES,
+  // One database client per process (lib/infra-clients.mjs, 25.12.2026).
+  ...INFRA_CLIENT_RULES,
   // Every write route and every admin route meets a guard of the kit, or is named (24.12.2026).
   ...ACCESS_RULES,
   // ...and every route, action and back-office page meets a guard that reads the policy (lib/access-model.mjs, docs/ACCESS-MODEL.md; 25.12.2026).

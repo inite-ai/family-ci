@@ -43,7 +43,9 @@
   "states-shared": "2026-12-31",
   "states-present": "2026-12-31",
   "loading-shared": "2027-01-31",
-  "private-image-registry": "2027-01-15"
+  "private-image-registry": "2027-01-15",
+  "single-infra-client": "2027-01-31",
+  "infra-client-process-wide": "2027-01-31"
  },
  "enforce": {
   "ci-off-the-host": "2026-11-13",
@@ -78,7 +80,9 @@
   "states-present": "2026-12-31",
   "loading-shared": "2027-01-31",
   "no-private-vendor": "2027-01-08",
-  "private-image-registry": "2027-01-15"
+  "private-image-registry": "2027-01-15",
+  "single-infra-client": "2027-01-31",
+  "infra-client-process-wide": "2027-01-31"
  },
  "runtimeConfig": {
   "_why": "Owner's decision 16.11.2026: what can change is changed at runtime (@inite/runtime-config), not at build or release. These are the only exceptions, each with its reason (lib/runtime-config-rules.mjs).",

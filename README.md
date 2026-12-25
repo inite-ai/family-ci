@@ -7,4 +7,4 @@ The INITE family's shared CI tools, public so that public family repos can call 
 `deploy-compose` and `ghcr-pull` actions, `devops/standards` and `devops/host`.
 `devops/standards/sync-family-ci.sh` in inite-shared writes this repo.
 
-Mirrored from inite-shared@6cea0ea0e6f8ef70f2b925c761deb38e38e3b1f3.
+Mirrored from inite-shared@8342730bfb120347351a9aaa6f1a5a4e2f377bde.

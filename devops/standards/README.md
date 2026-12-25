@@ -523,6 +523,55 @@ The workflow needs `FAMILY_PIN_TOKEN` on inite-shared: a fine-grained token
 write, Metadata: Read) or a GitHub App with the same permissions. Each
 family repo needs "Allow auto-merge" on (Settings, General).
 
+## One database client per process (`single-infra-client`, `infra-client-process-wide`)
+
+25.12.2026: billing listed its `PrismaService` in the providers of 33 NestJS
+modules. Nest builds a provider once per module that lists it, so one process
+opened 33 clients, each with a pool of its own, against the one Postgres the
+family shares. Studio's worker built a postgres.js client in each of 13 job
+files. On 27.10.2026 Atlas held 27 connections against a budget of 10: its
+Next build copied the module that builds the client into every chunk group,
+and the client was kept on `globalThis` only outside production.
+`lib/infra-clients.mjs` holds the class closed with two rules:
+
+- `single-infra-client` (every profile): inside one package (the nearest
+  `package.json`; for Python the nearest `pyproject.toml`, `requirements.txt`
+  or `setup.py`; otherwise the repo) a database client is built in one file,
+  and a Nest class that builds one is in the `providers` of one module. The
+  others import that module (make it `@Global()` or export the service).
+- `infra-client-process-wide` (a package that depends on `next`): the file
+  that builds the client keeps it on `globalThis` in every environment
+  (`g.prisma ??= create()`), not behind `NODE_ENV !== 'production'`.
+
+Built means `new PrismaClient(`, a class that `extends PrismaClient`,
+`new Pool(` / `new Client(` in a file that imports `pg`, a call of
+postgres.js or knex under the name it was imported by, `new DataSource(`,
+`TypeOrmModule.forRoot(`, `new MongoClient(`, `mongoose.connect(`; in Python
+`create_engine(`, `create_async_engine(`, `asyncpg.create_pool(` and the
+psycopg pools. Tests, seeds, `migrate.*`, `scripts/`, `prisma/` beside a
+`package.json`, generated and vendored code are not read: each is a process of
+its own. A wrapper around a client built elsewhere (`drizzle(sql)`,
+`new PrismaPg(pool)`) is not a client. Redis, queues and HTTP agents are not
+held by these rules.
+
+A second client is sometimes right: LISTEN/NOTIFY and advisory locks need a
+connection that is never handed back to a pool, a migration CLI reads a data
+source of its own, a second entry point in the same package is another
+process. The repo names the file (or the module) with the reason, in
+`.inite/standards.json`:
+
+```json
+"infraClients": { "allow": { "src/store/pg-notify.ts": "LISTEN needs a connection of its own" } }
+```
+
+A named file that builds no client fails until it is struck. The rules read
+names in a file, not the flow: a factory called twice with two URLs is one
+file and passes, and so does a pool sized past what the server allows. They
+find the client nobody counted; the budget (pool size times processes against
+`max_connections`) is still the product's to keep. Both rules only warn until
+31.01.2027 (`enforce`), and a repo may record either as debt until the same
+day (`introduced`).
+
 ## Images in ghcr.io/inite-ai (`private-image-registry`)
 
 Owner's decision, 25.12.2026: the family's images live in the GitHub
