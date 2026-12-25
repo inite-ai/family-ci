@@ -13,7 +13,7 @@ description: |
         steps:
           - uses: inite-ai/family-ci/.github/actions/ghcr-pull@main
             with:
-              images: ghcr.io/inite-ai/<name>:${{ github.sha }}
+              images: ghcr.io/inite-ai/<name>:<sha>
 
   The job token reads a package its own repository's workflow pushed (the
   package is linked to the repository on its first push). An image another
