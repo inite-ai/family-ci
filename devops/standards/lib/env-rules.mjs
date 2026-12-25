@@ -8,9 +8,13 @@
 // - Server code never reads NEXT_PUBLIC_*: `next build` inlines them into
 //   server bundles, so the runtime value is ignored (estate's smoke container
 //   sent production redirect URIs).
-// - Every NEXT_PUBLIC_* the app reads is built in: an ARG in the Dockerfile
-//   and a build-arg in every workflow that builds the image (solutions'
-//   analytics was absent for its whole life).
+// - The few NEXT_PUBLIC_* names that may stay build-time (family.json
+//   runtimeConfig.buildTime, the site's own origin) are built in: an ARG in the
+//   Dockerfile and a build-arg in every workflow that builds the image
+//   (solutions' analytics was absent for its whole life). Every other
+//   NEXT_PUBLIC_* is a runtime setting since 16.11.2026
+//   (config-runtime-not-build, lib/runtime-config-rules.mjs), so it is not
+//   asked to be a build-arg here.
 // - .env.example names what the code reads, and nothing else.
 // - Every value the app requires is set by each deploy.
 //
@@ -25,6 +29,9 @@ import { sourceFiles as allSource } from './auth-rules.mjs';
 import { deployWorkflows } from './repo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+/** NEXT_PUBLIC_* names that stay build-time (family.json runtimeConfig.buildTime). */
+const BUILD_TIME = new Set(Object.keys(JSON.parse(fs.readFileSync(path.join(here, '..', 'family.json'), 'utf8')).runtimeConfig?.buildTime ?? {}));
 
 /** The auth rules' source files, without archived, example and seed code. */
 const ARCHIVE = /(?:^|\/)(?:archive|examples?|seeds?)\//;
@@ -244,7 +251,8 @@ export function isServerFile(f, text) {
 
 const PUBLIC_READ = /process\.env(?:\.(NEXT_PUBLIC_[A-Z0-9_]+)|\[\s*['"](NEXT_PUBLIC_[A-Z0-9_]+)['"]\s*\])/g;
 
-function codeOnly(text) {
+/** The text with comments blanked (line numbers kept). */
+export function codeOnly(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' ')).replace(/(^|[^:'"`])\/\/[^\n]*/g, '$1');
 }
 
@@ -289,6 +297,8 @@ function publicBuildArgs(repo) {
     for (const line of codeOnly(text).split('\n')) {
       for (const m of line.matchAll(PUBLIC_READ)) {
         const n = m[1] ?? m[2];
+        // Anything else is a runtime setting (config-runtime-not-build), never a build-arg.
+        if (!BUILD_TIME.has(n)) continue;
         // A default on the same line makes a missing value harmless.
         if (new RegExp(`${n}['"\\]]*\\s*(?:\\|\\||\\?\\?)`).test(line)) continue;
         if (!needed.has(n)) needed.set(n, f);
@@ -324,7 +334,7 @@ export const ENV_RULES = [
   {
     id: 'env-public-build-args',
     profiles: ['next'],
-    what: 'every NEXT_PUBLIC_* the app reads is an ARG in the Dockerfile and a build-arg in every workflow that builds the image',
+    what: 'every build-time NEXT_PUBLIC_* the app reads (family.json runtimeConfig.buildTime: the site origin) is an ARG in the Dockerfile and a build-arg in every workflow that builds the image',
     run: (repo) => publicBuildArgs(repo),
   },
   {

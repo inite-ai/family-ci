@@ -110,13 +110,13 @@ else
   echo "Production's commit is unknown here; the release ships main as it is ($(git log -1 --format=%h origin/main))."
 fi
 
-# The head must be green: its own `ci` check, or that of the PR it came from.
+# The head must be green: its own `gate` status or `ci` check, or that of the PR it came from.
 verdict=$($std ci-verdict "$REPO" "$head" || true)
-echo "ci on ${head:0:8}: $verdict"
+echo "gate on ${head:0:8}: $verdict"
 [ "$dry" = 1 ] && exit 0
 case "$verdict" in
   success*) ;;
-  *) echo "Not released: main's head has no green ci check. Fix main first."; exit 1 ;;
+  *) echo "Not released: main's head has no green gate status or ci check. Fix main first."; exit 1 ;;
 esac
 
 day="v$(date -u +%Y.%m.%d)"

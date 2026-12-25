@@ -3,8 +3,8 @@
 The INITE family's shared CI tools, public so that public family repos can call them.
 
 **Generated. Do not edit here.** The source is inite-ai/inite-shared (private): the reusable workflows
-`ci.yml`, `release-gate.yml`, `verify-deploy.yml`, `deploy-compose.yml`, the `family` and
-`deploy-compose` actions, `devops/standards` and `devops/host`.
+`ci.yml`, `release-gate.yml`, `verify-deploy.yml`, `deploy-compose.yml`, the `family`,
+`deploy-compose` and `ghcr-pull` actions, `devops/standards` and `devops/host`.
 `devops/standards/sync-family-ci.sh` in inite-shared writes this repo.
 
-Mirrored from inite-shared@f35839923706ff837a66bbd89492adf42dba176d.
+Mirrored from inite-shared@6cea0ea0e6f8ef70f2b925c761deb38e38e3b1f3.

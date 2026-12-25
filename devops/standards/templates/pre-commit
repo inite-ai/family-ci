@@ -1,3 +1,5 @@
-# The family gate on every commit: lint, typecheck, standards (the tests and
-# the build run in CI). Never --no-verify.
+# The family gate on every commit, scoped: lint on the staged files, the
+# typecheck, the tests the staged files reach, the standards. Two heavy runs at
+# most on the machine. The full gate runs before a merge:
+# `sh scripts/family.sh gate <PR>`. Never --no-verify.
 GATE_SCOPE=commit sh scripts/family.sh gate HEAD

@@ -5,10 +5,10 @@
 #     needs: build-and-push
 #     uses: inite-ai/family-ci/.github/workflows/deploy-compose.yml@main
 #     secrets: inherit
-#     permissions: { contents: read }
+#     permissions: { contents: read, packages: read }
 #     with:
 #       app: initerent                  # container, /opt/projects/<app>, compose service
-#       image: initerent                # <DOCKERHUB_USERNAME>/initerent, or a full repository
+#       image: ghcr.io/inite-ai/initerent   # the private registry; the build job pushed :<sha> there
 #       domains: inite.rent www.inite.rent
 #       env: |
 #         NODE_ENV=production
@@ -28,6 +28,14 @@
 #            container beside the old one, `compose up --wait` on its
 #            healthcheck, its version path must report the commit, then the
 #            old one retires. A failure there leaves the old one serving.
+#            `migrate`, then `seed`, run once in the new image before the
+#            swap (never in the entrypoint: replicas would each run them).
+#            `replicas: N` (opt-in; blank keeps one named container) runs N
+#            unnamed copies aliased as <app> on traefik-global, balanced by
+#            Traefik; every copy must report the commit before any old one
+#            retires. The app must then keep no state of its own in the
+#            process or on its disk (@inite/jobs, @inite/storage,
+#            @inite/next-cache).
 #   verify   from outside (verify-deploy.yml): the canonical host answers,
 #            <version-path> reports the commit (expect-build), and www
 #            answers a 301 to the https apex with no port.
@@ -37,7 +45,16 @@
 # Never: a host-wide prune, `--remove-orphans`, `down -v`, removing what is
 # not this app's. Cleanup is this app's own images, the newest three kept.
 #
-# Secrets (secrets: inherit): DOCKERHUB_USERNAME and DOCKERHUB_TOKEN; the
+# The image: ghcr.io/inite-ai/<name>, private. The e2e job and the host read
+# it with the run's own token (the caller's deploy job grants `packages:
+# read`); the host pulls from a Docker config of the run's own and keeps
+# no login (.github/actions/ghcr-pull). No registry secret is needed.
+# Until every caller has moved, a bare name (`image: initerent`) is still the
+# Docker Hub repository <DOCKERHUB_USERNAME>/<name>, read with the
+# DOCKERHUB_USERNAME and DOCKERHUB_TOKEN secrets as before: a dispatch of a
+# tag released before the move (a rollback) runs that tag's workflow.
+#
+# Secrets (secrets: inherit): the
 # submodule token for e2e (SUBMODULE_TOKEN or SUBMODULE_SSH_KEY); every
 # secret named in `env` or `e2e-env` as ${secrets.NAME} (or ${secrets.NAME?}
 # when blank is meant). A required one that is missing stops the deploy
@@ -52,7 +69,7 @@ on:
         type: string
         required: true
       image:
-        description: The image repository without a tag. A bare name is prefixed with the DOCKERHUB_USERNAME secret.
+        description: The image repository without a tag - ghcr.io/inite-ai/<name>. (A bare name is the Docker Hub repository of a caller that has not moved.)
         type: string
         required: true
       sha:
@@ -89,6 +106,14 @@ on:
         default: /api/version
       migrate:
         description: A command run in the new image, with the new env, before it replaces the old container. Failure stops the deploy.
+        type: string
+        default: ''
+      seed:
+        description: A command run once after the migration, in the new image with the new env, before the swap (seeds belong here, never in the entrypoint). Failure stops the deploy.
+        type: string
+        default: ''
+      replicas:
+        description: Blank (the default) keeps one container named after the app. 1-10 runs that many unnamed copies, each aliased as the app on traefik-global, balanced by Traefik; every copy must report the commit before the old ones retire.
         type: string
         default: ''
       e2e-command:
@@ -140,14 +165,22 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
+# No top-level `permissions:` and none on e2e, deploy and rollback, on
+# purpose: their token is the caller's deploy job's, as the caller grants it
+# (the same reason as release-gate.yml). They read a private image with it
+# (`packages: read`), and a called workflow that asks for more than its
+# caller grants fails before it starts: asking here would stop every caller
+# that grants `contents: read` alone, and every dispatch of a tag released
+# before the move. With the org's read-only default the token is never more
+# than contents and packages, read.
 
 jobs:
   plan:
     name: plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       e2e: ${{ steps.e2e.outputs.run }}
       canonical: ${{ steps.hosts.outputs.canonical }}
@@ -161,8 +194,10 @@ jobs:
           DOMAINS: ${{ inputs.domains }}
           IMAGE_INPUT: ${{ inputs.image }}
           SHA: ${{ inputs.sha || github.sha }}
+          REPLICAS: ${{ inputs.replicas }}
         run: |
           render="$INITE_FAMILY_DIR/../../.github/actions/deploy-compose/render.mjs"
+          REPLICAS="$REPLICAS" node "$render" replicas >/dev/null || exit 1
           canonical=$(DOMAINS="$DOMAINS" node "$render" canonical)
           [ -n "$canonical" ] || { echo "::error::domains has no apex host: $DOMAINS"; exit 1; }
           case "$SHA" in *[!0-9a-f]* | "") echo "::error::sha must be a commit, not \"$SHA\""; exit 1 ;; esac
@@ -197,8 +232,6 @@ jobs:
     if: needs.plan.outputs.e2e == 'yes'
     runs-on: ${{ inputs.e2e-runner }}
     timeout-minutes: ${{ inputs.e2e-timeout-minutes }}
-    permissions:
-      contents: read
     services:
       postgres:
         image: ${{ inputs.e2e-postgres }}
@@ -213,10 +246,11 @@ jobs:
       CI: '1'
       # Built here, not passed from plan: a job output holding a secret (the
       # registry user) is dropped by GitHub.
+      # image-registry: the bare-name form is a caller that has not moved yet (header)
       IMAGE: ${{ contains(inputs.image, '/') && inputs.image || format('{0}/{1}', secrets.DOCKERHUB_USERNAME, inputs.image) }}:${{ inputs.sha || github.sha }}
       SHA: ${{ inputs.sha || github.sha }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
@@ -265,11 +299,11 @@ jobs:
 
       - name: pnpm
         if: inputs.e2e-node && steps.repo.outputs.pm == 'pnpm'
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Node
         if: inputs.e2e-node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.repo.outputs.node }}
           cache: ${{ steps.repo.outputs.pm }}
@@ -289,8 +323,16 @@ jobs:
         env:
           USER: ${{ secrets.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$TOKEN" ]; then printf '%s' "$TOKEN" | docker login -u "$USER" --password-stdin >/dev/null; fi
+          case "$IMAGE" in
+            ghcr.io/*)
+              printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null \
+                || { echo "::error::ghcr.io refused the run's token: the caller's deploy job grants permissions: packages: read"; exit 1; }
+              ;;
+            *) if [ -n "$TOKEN" ]; then printf '%s' "$TOKEN" | docker login -u "$USER" --password-stdin >/dev/null; fi ;;
+          esac
           docker pull -q "$IMAGE" >/dev/null
           echo "✓ $IMAGE"
 
@@ -314,14 +356,21 @@ jobs:
     if: always() && needs.plan.result == 'success' && (needs.e2e.result == 'success' || (needs.e2e.result == 'skipped' && needs.plan.outputs.e2e == 'no'))
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 30
-    permissions:
-      contents: read
     # One deploy of an app at a time on the host, whichever workflow starts it.
     concurrency:
       group: deploy-compose-${{ inputs.app }}
       cancel-in-progress: false
     steps:
-      - name: Registry
+      # The private image: pulled with the run's token, no login left on the host.
+      - name: Pull the image (ghcr.io)
+        if: startsWith(inputs.image, 'ghcr.io/')
+        uses: inite-ai/family-ci/.github/actions/ghcr-pull@main
+        with:
+          images: ${{ inputs.image }}:${{ inputs.sha || github.sha }}
+
+      # A caller that has not moved: Docker Hub, as before.
+      - name: Registry (Docker Hub)
+        if: ${{ !startsWith(inputs.image, 'ghcr.io/') }}
         env:
           USER: ${{ secrets.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -333,6 +382,7 @@ jobs:
           command: deploy
         env:
           APP: ${{ inputs.app }}
+          # image-registry: the bare-name form is a caller that has not moved yet (header)
           IMAGE: ${{ contains(inputs.image, '/') && inputs.image || format('{0}/{1}', secrets.DOCKERHUB_USERNAME, inputs.image) }}
           SHA: ${{ inputs.sha || github.sha }}
           EDGE_SUFFIX: r${{ github.run_id }}-${{ github.run_attempt }}
@@ -343,6 +393,8 @@ jobs:
           HEALTH_COMMAND: ${{ inputs.health-command }}
           VERSION_PATH: ${{ inputs.version-path }}
           MIGRATE: ${{ inputs.migrate }}
+          SEED: ${{ inputs.seed }}
+          REPLICAS: ${{ inputs.replicas }}
           WAIT_TIMEOUT: ${{ inputs.wait-timeout }}
           ENV_TEMPLATE: ${{ inputs.env }}
           SECRETS_JSON: ${{ toJSON(secrets) }}
@@ -350,6 +402,8 @@ jobs:
   verify:
     needs: [plan, deploy]
     uses: inite-ai/family-ci/.github/workflows/verify-deploy.yml@main
+    permissions:
+      contents: read
     with:
       urls: https://${{ needs.plan.outputs.canonical }}/ ${{ inputs.verify-urls }}
       expect-build: ${{ inputs.sha || github.sha }}
@@ -363,13 +417,14 @@ jobs:
     if: always() && needs.deploy.result == 'success' && needs.verify.result == 'failure'
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 20
-    permissions:
-      contents: read
     concurrency:
       group: deploy-compose-${{ inputs.app }}
       cancel-in-progress: false
     steps:
-      - name: Registry
+      # The image before this one is on the host (deploy.sh keeps it); only a
+      # Docker Hub one that is gone from the host is pulled again.
+      - name: Registry (Docker Hub)
+        if: ${{ !startsWith(inputs.image, 'ghcr.io/') }}
         env:
           USER: ${{ secrets.DOCKERHUB_USERNAME }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -380,6 +435,7 @@ jobs:
           command: rollback
         env:
           APP: ${{ inputs.app }}
+          # image-registry: the bare-name form is a caller that has not moved yet (header)
           IMAGE: ${{ contains(inputs.image, '/') && inputs.image || format('{0}/{1}', secrets.DOCKERHUB_USERNAME, inputs.image) }}
           SHA: ${{ inputs.sha || github.sha }}
           EDGE_SUFFIX: r${{ github.run_id }}-${{ github.run_attempt }}
@@ -388,4 +444,5 @@ jobs:
           VOLUMES: ${{ inputs.volumes }}
           HEALTH_PATH: ${{ inputs.health-path }}
           HEALTH_COMMAND: ${{ inputs.health-command }}
+          REPLICAS: ${{ inputs.replicas }}
           WAIT_TIMEOUT: ${{ inputs.wait-timeout }}

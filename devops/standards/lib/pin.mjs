@@ -1,6 +1,8 @@
 // The inite-shared a repo builds against tracks the head of inite-shared's
 // main: a submodule gitlink, or the commit named in a vendored tarball
-// (vendor/inite-<pkg>-<version>-<sha>.tgz).
+// (vendor/inite-<pkg>-<version>-<sha>.tgz), or, in a public repo, the commit
+// in the version it installs from the private registry
+// (`"@inite/<pkg>": "npm:@inite-ai/<pkg>@<version>-g<sha>"`, devops/publish/).
 //
 // A pin that is not on main fails (CI cannot clone it, and it is nobody's
 // shared code). A pin more than MAX_DAYS behind main's head fails. Asking needs
@@ -39,7 +41,58 @@ export function pins(repo) {
     const m = /^vendor\/(inite-[\w-]+?)-\d+\.\d+\.\d+-([0-9a-f]{7,40})\.tgz$/.exec(f);
     if (m) out.push({ kind: 'tarball', what: f, sha: m[2] });
   }
+  for (const f of repo.files) {
+    if (!(f === 'package.json' || f.endsWith('/package.json')) || f.includes('node_modules/') || f.startsWith('inite-shared/')) continue;
+    let pj = null;
+    try {
+      pj = JSON.parse(repo.read(f) ?? 'null');
+    } catch {
+      // not JSON: carries no pin
+    }
+    out.push(...registryPins(f, pj));
+  }
   return out;
+}
+
+/** `npm:@inite-ai/<pkg>@<version>-g<sha>`: a package of the private registry, at a commit of main. */
+export const REGISTRY_SPEC = /^npm:@inite-ai\/([\w-]+)@(\d+\.\d+\.\d+)-g([0-9a-f]{7,40})$/;
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies'];
+
+/** The spec of package folder `pkg` at `version`, built from commit `sha`. */
+export function registrySpec(pkg, version, sha) {
+  return `npm:@inite-ai/${pkg}@${version}-g${sha.slice(0, 7)}`;
+}
+
+/** The registry pins one package.json carries: {kind, what, sha, file, name, pkg}. Pure. */
+export function registryPins(file, pkgJson) {
+  const out = [];
+  for (const field of DEP_FIELDS) {
+    for (const [name, spec] of Object.entries(pkgJson?.[field] ?? {})) {
+      const m = REGISTRY_SPEC.exec(String(spec));
+      if (m) out.push({ kind: 'registry', what: `${file}: ${name}`, sha: m[3], file, name, pkg: m[1] });
+    }
+  }
+  return out;
+}
+
+/**
+ * Registry pins of one package.json moved to commit `sha`. `versionOf(pkg)`
+ * is the package's version at that commit. Returns [{name, spec}] for the
+ * ones moved; the object is changed in place. Pure over `versionOf`.
+ */
+export function retargetRegistry(pkgJson, versionOf, sha) {
+  const moved = [];
+  for (const field of DEP_FIELDS) {
+    for (const [name, spec] of Object.entries(pkgJson?.[field] ?? {})) {
+      const m = REGISTRY_SPEC.exec(String(spec));
+      if (!m) continue;
+      const next = registrySpec(m[1], versionOf(m[1]), sha);
+      if (next === spec) continue;
+      pkgJson[field][name] = next;
+      moved.push({ name, spec: next });
+    }
+  }
+  return moved;
 }
 
 function gh(args) {
@@ -85,7 +138,7 @@ export function verdict(pin, answer, today = new Date().toISOString().slice(0, 1
   if (answer.status === 'identical') return { ok: true };
   if (answer.status !== 'ahead') return { ok: false, problem: `${pin.what}: ${pin.sha.slice(0, 7)} is not on inite-shared's main` };
   if (typeof answer.behindBy === 'number' && answer.behindBy > MAX_BEHIND) {
-    const what = `${pin.what}: ${pin.sha.slice(0, 7)} is ${answer.behindBy} commits behind inite-shared's main (at most ${MAX_BEHIND}); re-vendor with \`inite-standards pin --update\``;
+    const what = `${pin.what}: ${pin.sha.slice(0, 7)} is ${answer.behindBy} commits behind inite-shared's main (at most ${MAX_BEHIND}); move it with \`inite-standards pin --update\``;
     if (today < BEHIND_FROM) return { ok: true, note: `${what} (fails from ${BEHIND_FROM})` };
     return { ok: false, problem: what };
   }
@@ -105,4 +158,25 @@ export function checkPins(repo) {
     if (v.note) notes.push(v.note);
   }
   return { problems, notes };
+}
+
+/**
+ * The tools `pin --update` packs with: the inite-standards of the inite-shared
+ * clone it packs from, when that is not the copy running (family.sh keeps its
+ * copy up to ten minutes; a pin right after a merge packed main's packages
+ * with older tools: inite.food, 23.11.2026). Null when the running copy is
+ * the clone's, the clone has no tools, or this run already is the re-run.
+ */
+export function packingTools(sharedDir, runningDir, env = process.env) {
+  if (env.INITE_PIN_TOOLS) return null;
+  const bin = path.join(sharedDir, 'devops', 'standards', 'bin', 'inite-standards.mjs');
+  if (!fs.existsSync(bin)) return null;
+  const real = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  return real(path.join(sharedDir, 'devops', 'standards')) === real(runningDir) ? null : bin;
 }

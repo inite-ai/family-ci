@@ -1,13 +1,16 @@
-# The family CI (inite-shared/.github/workflows/ci.yml): the same gate the
-# pre-commit hook runs, with the tests. Main requires the `ci` job below.
+# The family CI on GitHub's runners, on a dispatch only
+# (inite-shared/.github/workflows/ci.yml). The gate runs on your machine: the
+# pre-commit hook on every commit, `sh scripts/family.sh gate <PR>` before a
+# merge (it sets the `gate` status main requires). What the gate needs beyond
+# the steps lives in .inite/standards.json "gate" (prepare, build, postgres,
+# env, e2e); keep the `with:` below in step with it for a dispatch.
 name: ci
 
 on:
-  pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

@@ -12,6 +12,7 @@ import { gh, lastRelease, protectionProblems, readProtection } from './remote.mj
 import { loadRepo } from './repo.mjs';
 import { bumpPrState } from './bump.mjs';
 import { applyRegistry, readRegistry, usesKnowledge } from './registry.mjs';
+import { publicRepoFindings, registryDrift } from './visibility.mjs';
 
 export const TITLE = 'Family drift report';
 const ORG = 'inite-ai';
@@ -97,7 +98,15 @@ export function drift({ issue = false, only = null } = {}) {
   const registry = readRegistry();
   if (registry !== null) applyRegistry(rows, FAMILY.repos, registry);
   const own = FAMILY.repos.filter((r) => r.own).map((r) => `- **${r.repo}** ${r.own}`);
-  const body = renderReport(rows) + (own.length ? `\n## Outside the family gate\n${own.join('\n')}\n` : '');
+  // family.json's public/private against GitHub (lib/visibility.mjs): the packer and no-private-vendor read it.
+  const off = only ? [] : registryDrift();
+  const visibility = off.length ? `\n## Public or private (family.json against GitHub)\n${off.map((d) => `- ${d.problem}`).join('\n')}\n` : '';
+  // Every public repo of the organisation, family or not, for a private package it tracks.
+  const tracked = only ? [] : publicRepoFindings();
+  const leaks = tracked.length
+    ? `\n## Private packages in public repos\n${tracked.map((h) => (h.unread ? `- **${h.repo}** could not be read` : `- **${h.repo}** ${h.findings.slice(0, 12).map((f) => f.file).join(', ')}${h.findings.length > 12 ? `, and ${h.findings.length - 12} more` : ''}`)).join('\n')}\n`
+    : '';
+  const body = renderReport(rows) + visibility + leaks + (own.length ? `\n## Outside the family gate\n${own.join('\n')}\n` : '');
   if (!issue) return { body, rows };
   // GitHub refuses an issue body over 65,536 characters (29.10.2026, once
   // the security rules listed every unpinned action).

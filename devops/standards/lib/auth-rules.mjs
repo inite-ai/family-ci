@@ -39,6 +39,7 @@ const HASHERS = [
 ];
 const JWT = [
   [/from\s+['"]jsonwebtoken['"]|require\(\s*['"]jsonwebtoken['"]\s*\)/, 'jsonwebtoken'],
+  [/from\s+['"](?:passport-jwt|jwks-rsa)['"]|require\(\s*['"](?:passport-jwt|jwks-rsa)['"]\s*\)/, 'its own JWT verifying (passport-jwt/jwks-rsa)'],
   [/\bnew\s+SignJWT\b|\bjwtVerify\s*\(|\bcreateRemoteJWKSet\s*\(|\bjwtDecrypt\s*\(/, 'its own JWT signing or verifying (jose)'],
   [/^\s*(?:import\s+jwt\s*$|from\s+jwt\s+import|import\s+jose\s*$|from\s+jose\s+import)/m, 'its own JWT (PyJWT/python-jose)', 'py'],
 ];
@@ -55,6 +56,13 @@ function scan(repo, patterns) {
   }
   return out;
 }
+
+// The issuer's revocation feed (packages/auth/src/revocation.ts). A verifier
+// that reads it either is the kit (which does by default) or names the feed.
+const VERIFIES = [JWT[0][0], JWT[1][0], /\bjwtVerify\s*\(|\bcreateRemoteJWKSet\s*\(/];
+const VERIFIES_PY = /\bjwt\.decode\s*\(|\bPyJWKClient\s*\(/;
+const READS_FEED = /\/v1\/oauth\/revocations\b|\bcreateRevocationReader\b|\brevocationVerdict\b|\brevocationReaderFor\b|\bRevocationReader\b/;
+const FEED_OFF = /\brevocation\s*:\s*false\b/;
 
 const mode = (repo) => repo.config.auth ?? 'product';
 const isIdp = (repo) => mode(repo) === 'idp';
@@ -84,6 +92,22 @@ export const AUTH_RULES = [
     profiles: ['next', 'node', 'python'],
     what: 'no JWT signing or verifying of its own, and no OAuth client of its own: the kit does both',
     run: (repo) => (isIdp(repo) ? [] : scan(repo, [...JWT, ...OAUTH])),
+  },
+  {
+    id: 'auth-revocation',
+    profiles: ['next', 'node', 'python'],
+    what: 'every token is checked against the revocation feed of auth.inite.ai: the kit does it; a verifier of its own reads the feed too, and nobody turns it off',
+    run(repo) {
+      if (isIdp(repo)) return [];
+      const files = sourceFiles(repo);
+      const out = files.filter(([, t]) => FEED_OFF.test(t)).map(([f]) => `${f}: the revocation feed is turned off (its option is set to false)`);
+      if (files.some(([, t]) => READS_FEED.test(t))) return out;
+      for (const [f, text] of files) {
+        const own = f.endsWith('.py') ? VERIFIES_PY.test(text) : VERIFIES.some((re) => re.test(text));
+        if (own) out.push(`${f}: verifies tokens with its own code and nothing in the repo reads /v1/oauth/revocations`);
+      }
+      return out;
+    },
   },
   {
     id: 'auth-no-hs256',

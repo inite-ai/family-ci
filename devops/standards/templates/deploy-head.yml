@@ -27,10 +27,13 @@ jobs:
       contents: read
       checks: read
       pull-requests: read
+      statuses: read # the `gate` status of the local PR gate
 
   # build-and-push:
   #   needs: gate
-  #   ... the repo's own build: push <image>:${{ github.sha }} only ...
+  #   permissions: { contents: read, packages: write }
+  #   ... the repo's own build: push ghcr.io/inite-ai/<image>:${{ github.sha }} only,
+  #       logged in to ghcr.io with ${{ github.actor }} and ${{ github.token }} ...
 
   deploy:
     needs: gate # build-and-push, once it is there
@@ -38,8 +41,9 @@ jobs:
     secrets: inherit
     permissions:
       contents: read
+      packages: read # the image is read with the run's own token
     with:
       app: example
-      image: example
+      image: ghcr.io/inite-ai/example
       domains: example.inite www.example.inite
       e2e-command: sh scripts/release-e2e.sh

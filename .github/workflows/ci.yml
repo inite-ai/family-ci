@@ -1,16 +1,27 @@
-# The family's CI, called from every family repo's thin .github/workflows/ci.yml:
+# The family's CI on GitHub's runners, called from every family repo's thin
+# .github/workflows/ci.yml - ON A DISPATCH ONLY since 17.11.2026:
 #
-#   on: { pull_request: {}, workflow_dispatch: {} }
+#   on: { workflow_dispatch: {} }
 #   jobs:
 #     checks:
 #       uses: inite-ai/family-ci/.github/workflows/ci.yml@main
 #       secrets: inherit
-#     ci:            # the check main requires
+#     ci:
 #       needs: checks
 #       if: always()
 #       runs-on: ubuntu-latest
 #       steps:
 #         - run: test "${{ needs.checks.result }}" = success
+#
+# The gate runs on the developer's machine (owner, 30.09 and 17.11.2026, after
+# the org hit its Actions spending cap): the pre-commit hook runs the scoped
+# checks, and `sh scripts/family.sh gate <PR>` (devops/standards/family/pr-gate.sh)
+# runs this same list plus e2e, the secret scan and the audit on the PR's
+# head, and sets the `gate` status main requires. On a pull_request event the
+# jobs below are skipped unless the caller passes `pull-request: true` (a
+# repo the owner keeps on Actions, named with its reason). A dispatch still
+# runs everything: a second opinion on GitHub's runners when a machine is in
+# doubt.
 #
 # It runs the same list the pre-commit hook runs (devops/standards/family/gate.sh),
 # with the tests: lint, typecheck, test, [build], then `inite-standards check`
@@ -22,6 +33,14 @@
 #             rotation, reported by the weekly scan; a new one stops here);
 #   audit   - High/Critical advisories in prod dependencies fail, unless
 #             named in .inite/audit-allow.json with a reason and an expiry.
+#
+# Minutes (16.11.2026, the org hit its Actions spending cap): each job holds a
+# concurrency group keyed by the caller's workflow and PR, so a push to a PR
+# cancels the run it made stale even where the caller's ci.yml forgot to; and a
+# pull request that touches only prose (.planning/, docs/, Markdown at the
+# repo's root, LICENSE, issue templates) runs the standards check without the
+# install and the gate. Markdown anywhere else (content/, app/) is a page, and
+# gets the full gate.
 #
 # Secrets it reads when the caller passes `secrets: inherit`:
 #   SUBMODULE_TOKEN or SUBMODULE_SSH_KEY - to clone the private inite-shared submodule.
@@ -57,6 +76,10 @@ on:
       timeout-minutes:
         type: number
         default: 30
+      pull-request:
+        description: Run on a pull_request event too. The family gates PRs locally (family.sh gate <PR>); true only for a repo the owner keeps on Actions.
+        type: boolean
+        default: false
       audit-enforce-from:
         description: The day High/Critical advisories in prod dependencies start failing (before it they are reported). The family switches on 2026-11-16.
         type: string
@@ -68,8 +91,12 @@ permissions:
 jobs:
   gate:
     name: gate
+    if: ${{ inputs.pull-request || (github.event_name != 'pull_request' && github.event_name != 'pull_request_target') }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: family-ci-gate-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     services:
@@ -86,10 +113,27 @@ jobs:
       CI: 'true'
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: What the change touches
+        id: scope
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          # Prose only: every changed path is under .planning/ or docs/, a
+          # Markdown file at the root, a LICENSE, or a GitHub issue/PR template.
+          docs=false
+          if [ -n "$BASE" ] && git rev-parse -q --verify "origin/$BASE" >/dev/null; then
+            changed=$(git diff --name-only "origin/$BASE...HEAD")
+            if [ -n "$changed" ] && ! printf '%s\n' "$changed" | grep -Ev '^(\.planning/|docs/|[^/]+\.md$|LICENSE|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE))' >/dev/null; then
+              docs=true
+              echo "::notice::prose-only change: the standards check runs, the install and the gate do not"
+            fi
+          fi
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
 
       - name: Environment
         if: inputs.env != ''
@@ -130,17 +174,17 @@ jobs:
           if [ -f .python-version ]; then echo "python=$(tr -d ' \n' < .python-version)"; else echo "python=${{ inputs.python-version }}"; fi >> "$GITHUB_OUTPUT"
 
       - name: pnpm
-        if: steps.repo.outputs.profile != 'python' && steps.repo.outputs.pm == 'pnpm'
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        if: steps.scope.outputs.docs != 'true' && steps.repo.outputs.profile != 'python' && steps.repo.outputs.pm == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.repo.outputs.node }}
-          cache: ${{ steps.repo.outputs.profile != 'python' && steps.repo.outputs.pm || '' }}
+          cache: ${{ steps.scope.outputs.docs != 'true' && steps.repo.outputs.profile != 'python' && steps.repo.outputs.pm || '' }}
 
       - name: Install (the lockfile must be in sync)
-        if: steps.repo.outputs.profile != 'python'
+        if: steps.scope.outputs.docs != 'true' && steps.repo.outputs.profile != 'python'
         run: |
           case "${{ steps.repo.outputs.pm }}" in
             pnpm) pnpm install --frozen-lockfile ;;
@@ -149,38 +193,49 @@ jobs:
           esac
 
       - name: Python
-        if: steps.repo.outputs.profile == 'python'
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: steps.scope.outputs.docs != 'true' && steps.repo.outputs.profile == 'python'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ steps.repo.outputs.python }}
           cache: pip
 
       - name: Install (python)
-        if: steps.repo.outputs.profile == 'python'
+        if: steps.scope.outputs.docs != 'true' && steps.repo.outputs.profile == 'python'
         run: |
           python -m pip install --upgrade pip
           for f in requirements.txt requirements-dev.txt; do [ -f "$f" ] && pip install -r "$f"; done
           pip install ruff mypy pytest
 
       - name: Prepare
-        if: inputs.prepare != ''
+        if: steps.scope.outputs.docs != 'true' && inputs.prepare != ''
         run: ${{ inputs.prepare }}
 
       - name: Gate
+        if: steps.scope.outputs.docs != 'true'
         env:
           GATE_SCOPE: full
           GATE_BUILD: ${{ inputs.build && '1' || '0' }}
           BASE: ${{ github.base_ref || github.event.repository.default_branch }}
         run: sh "$INITE_FAMILY_DIR/family/gate.sh" "origin/$BASE"
 
+      - name: Standards (prose-only change)
+        if: steps.scope.outputs.docs == 'true'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: node "$INITE_FAMILY_DIR/bin/inite-standards.mjs" check --against "origin/$BASE"
+
   secrets:
     name: secrets
+    if: ${{ inputs.pull-request || (github.event_name != 'pull_request' && github.event_name != 'pull_request_target') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: family-ci-secrets-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -206,12 +261,16 @@ jobs:
 
   audit:
     name: dependency audit
+    if: ${{ inputs.pull-request || (github.event_name != 'pull_request' && github.event_name != 'pull_request_target') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: family-ci-audit-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Family tools
@@ -224,8 +283,8 @@ jobs:
           echo "pm=$($std pm)" >> "$GITHUB_OUTPUT"
       - name: pnpm
         if: steps.repo.outputs.pm == 'pnpm'
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
       - name: High and Critical in what ships

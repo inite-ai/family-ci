@@ -31,7 +31,7 @@ function repoWith(files) {
   return loadRepo(dir);
 }
 
-const PKG = JSON.stringify({ name: 'x', dependencies: { next: '16.4.3' } });
+const PKG = JSON.stringify({ name: 'x', dependencies: { next: '16.4.6' } });
 const run = (id, repo) => ENV_RULES.find((r) => r.id === id).run(repo);
 
 const DEPLOY = (envLines, buildArgLines = []) => `name: deploy
@@ -132,28 +132,30 @@ describe('env-public-not-server', () => {
 });
 
 describe('env-public-build-args', () => {
-  const READS = `'use client';\nexport const ga = process.env.NEXT_PUBLIC_GA_ID;\nexport const site = process.env.NEXT_PUBLIC_SITE_URL || 'https://x';\n`;
+  // Only the build-time names (family.json runtimeConfig.buildTime) are asked to be build args;
+  // every other NEXT_PUBLIC_* is a runtime setting (config-runtime-not-build).
+  const READS = `'use client';\nexport const app = process.env.NEXT_PUBLIC_APP_URL;\nexport const site = process.env.NEXT_PUBLIC_SITE_URL || 'https://x';\nexport const ga = process.env.NEXT_PUBLIC_GA_ID;\n`;
 
-  it('a public value read with no default must be an ARG and a build-arg', () => {
+  it('a build-time public value read with no default must be an ARG and a build-arg', () => {
     const repo = repoWith({
       'package.json': PKG,
       'src/c.tsx': READS,
       Dockerfile: 'FROM node:22\nRUN pnpm build\n',
-      '.github/workflows/deploy.yml': DEPLOY(['NEXT_PUBLIC_GA_ID=${{ vars.GA }}'], ['OTHER=1']),
+      '.github/workflows/deploy.yml': DEPLOY(['NEXT_PUBLIC_APP_URL=${{ vars.APP }}'], ['OTHER=1']),
     });
     const p = run('env-public-build-args', repo);
     assert.deepEqual(p, [
-      'NEXT_PUBLIC_GA_ID (read in src/c.tsx) is not an ARG in Dockerfile',
-      '.github/workflows/deploy.yml builds the image without NEXT_PUBLIC_GA_ID (read in src/c.tsx)',
+      'NEXT_PUBLIC_APP_URL (read in src/c.tsx) is not an ARG in Dockerfile',
+      '.github/workflows/deploy.yml builds the image without NEXT_PUBLIC_APP_URL (read in src/c.tsx)',
     ]);
   });
 
-  it('passes with the ARG and the build-arg; a default on the line needs neither', () => {
+  it('passes with the ARG and the build-arg; a default on the line needs neither; a runtime name is never asked', () => {
     const repo = repoWith({
       'package.json': PKG,
       'src/c.tsx': READS,
-      Dockerfile: 'FROM node:22\nARG NEXT_PUBLIC_GA_ID\nRUN pnpm build\n',
-      '.github/workflows/deploy.yml': DEPLOY([], ['NEXT_PUBLIC_GA_ID=${{ vars.GA }}']),
+      Dockerfile: 'FROM node:22\nARG NEXT_PUBLIC_APP_URL\nRUN pnpm build\n',
+      '.github/workflows/deploy.yml': DEPLOY([], ['NEXT_PUBLIC_APP_URL=${{ vars.APP }}']),
       '.github/workflows/ci.yml': 'name: ci\non: [pull_request]\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n',
     });
     assert.deepEqual(run('env-public-build-args', repo), []);
@@ -192,7 +194,7 @@ describe('env-example-sync', () => {
 
   it('a defineEnv schema counts as reads; a shared package name counts for a repo on @inite/*', () => {
     const repo = repoWith({
-      'package.json': JSON.stringify({ name: 'x', dependencies: { next: '16.4.3', '@inite/env': 'workspace:*' } }),
+      'package.json': JSON.stringify({ name: 'x', dependencies: { next: '16.4.6', '@inite/env': 'workspace:*' } }),
       'src/env.ts': `import { defineEnv, envSpec, familyAuthEnv } from '@inite/env';\nexport const spec = envSpec({\n  server: {\n    ...familyAuthEnv(),\n    DATABASE_URL: z.string(),\n  },\n});\n`,
       '.env.example': ['INITE_AUTH_CLIENT_ID=', 'INITE_AUTH_CLIENT_SECRET=', 'INITE_AUTH_COOKIE_SECRET=', 'INITE_AUTH_ISSUER=', 'APP_URL=', 'DATABASE_URL=', `${SHARED_ENV[0]}=`].join('\n'),
     });

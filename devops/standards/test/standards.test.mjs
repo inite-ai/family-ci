@@ -67,7 +67,6 @@ jobs:
 
 const CI_OK = `name: ci
 on:
-  pull_request:
   workflow_dispatch:
 jobs:
   checks:
@@ -151,6 +150,34 @@ describe('ratchets', () => {
     g('add', '-A');
     assert.match(checkSizes(loadRepo(dir), { against: 'HEAD' }).problems.join(), /raises src\/big\.ts from 690 to 700/);
   });
+  it('a size record follows its file through a pure rename, never rising', () => {
+    const rec = (o) => fs.writeFileSync(path.join(dir, '.inite/file-size-baseline.json'), JSON.stringify(o));
+    const { dir, g } = repoWith({ 'src/big.js': lines(700), 'src/other.js': lines(650), '.inite/file-size-baseline.json': JSON.stringify({ 'src/big.js': 700, 'src/other.js': 650 }) });
+    g('mv', 'src/big.js', 'src/big.jsx');
+    rec({ 'src/big.jsx': 700, 'src/other.js': 650 });
+    g('add', '-A');
+    assert.deepEqual(checkSizes(loadRepo(dir), { against: 'HEAD' }).problems, []);
+    // The record moved but rose: refused.
+    rec({ 'src/big.jsx': 710, 'src/other.js': 650 });
+    g('add', '-A');
+    assert.match(checkSizes(loadRepo(dir), { against: 'HEAD' }).problems.join(), /raises src\/big\.jsx from 700 to 710 \(renamed from src\/big\.js\)/);
+    // The old name kept in the record as well: the new one is an addition.
+    rec({ 'src/big.js': 700, 'src/big.jsx': 700, 'src/other.js': 650 });
+    g('add', '-A');
+    assert.match(checkSizes(loadRepo(dir), { against: 'HEAD' }).problems.join(), /adds src\/big\.jsx \(700\)/);
+  });
+  it('a rename that also grows the file fails, and so does a rewrite under a new name', () => {
+    const { dir, g } = repoWith({ 'src/big.js': lines(700), '.inite/file-size-baseline.json': JSON.stringify({ 'src/big.js': 700 }) });
+    g('mv', 'src/big.js', 'src/big.jsx');
+    fs.appendFileSync(path.join(dir, 'src/big.jsx'), 'export const more = 1;\n'.repeat(20));
+    fs.writeFileSync(path.join(dir, '.inite/file-size-baseline.json'), JSON.stringify({ 'src/big.jsx': 700 }));
+    g('add', '-A');
+    assert.match(checkSizes(loadRepo(dir), { against: 'HEAD' }).problems.join(), /src\/big\.jsx: 720 lines, up from 700/);
+    // Not the same content (under 90% alike): no rename, so a new big file.
+    fs.writeFileSync(path.join(dir, 'src/big.jsx'), Array.from({ length: 700 }, (_, i) => `export const b${i} = '${'x'.repeat(i % 7)}';`).join('\n') + '\n');
+    g('add', '-A');
+    assert.match(checkSizes(loadRepo(dir), { against: 'HEAD' }).problems.join(), /adds src\/big\.jsx \(700\), which HEAD does not hold/);
+  });
   it('lowering keeps only what is still over the limit', () => {
     assert.deepEqual(lowerSizes({ a: 900, b: 700 }, new Map([['a', 800], ['b', 500]])), { a: 800 });
   });
@@ -171,7 +198,7 @@ describe('secrets', () => {
     assert.equal(envFileProblems(['.env', 'a/.env.production', '.env.example', '.env.local.sample']).length, 2);
   });
   it('a key-shaped string is reported by place, a placeholder is not', () => {
-    const key = ['sk-ant-api03-', 'Q9w8E7r6T5y4U3i2O1p0AaSsDdFfGgHh'].join('');
+    const key = ['sk-ant-api03-', 'Q9w8E7r6T5y4U3i2O1p0AaSsDdFfGgHh'].join(''); // gitleaks:allow (a made-up key: the scan under test must find it)
     const { dir } = repoWith({ 'a.txt': `ANTHROPIC_API_KEY=${key}\n`, 'b.txt': 'ANTHROPIC_API_KEY=sk-ant-your_anthropic_key_here_000\n' });
     const found = keyProblems(dir);
     assert.equal(found.length, 1);
@@ -183,7 +210,9 @@ describe('secrets', () => {
 
 describe('check', () => {
   it('a conforming next repo passes offline', () => {
-    const { dir } = repoWith(conformingNext());
+    const { dir, g } = repoWith(conformingNext());
+    g('config', 'core.hooksPath', '.husky');
+    fs.chmodSync(path.join(dir, '.husky/pre-commit'), 0o755);
     const { results } = check(loadRepo(dir), { offline: true });
     const failed = results.filter((r) => r.status === 'fail');
     assert.deepEqual(failed, []);
@@ -215,6 +244,14 @@ describe('check', () => {
     const { results } = check(loadRepo(dir), { offline: true });
     assert.equal(statusOf(results, 'scripts'), 'fail');
     assert.equal(statusOf(results, 'family-wrapper'), 'fail');
+  });
+  it('inite-shared holds its wrapper to its own copy of family.sh', () => {
+    // A PR there that changes the wrapper is checked by main's tools.
+    const changed = WRAPPER + '# a change in this PR\n';
+    const { dir } = repoWith(conformingNext({ 'scripts/family.sh': changed, 'devops/standards/family/family.sh': changed }));
+    assert.equal(statusOf(check(loadRepo(dir), { offline: true }).results, 'family-wrapper'), 'ok');
+    const { dir: stale } = repoWith(conformingNext({ 'scripts/family.sh': WRAPPER, 'devops/standards/family/family.sh': changed }));
+    assert.equal(statusOf(check(loadRepo(stale), { offline: true }).results, 'family-wrapper'), 'fail');
   });
   it('python repos get the python rules and python commands', () => {
     const { dir } = repoWith({ '.inite/standards.json': JSON.stringify({ profile: 'python', commands: { test: 'pytest -q tests' } }), 'pyproject.toml': '[tool.ruff]\n[tool.mypy]\n[tool.pytest.ini_options]\n', 'requirements.txt': 'x==1\n', '.python-version': '3.13\n', Dockerfile: 'FROM python:3.13-slim\n' });
@@ -261,7 +298,7 @@ describe('MANIFEST', () => {
   it('lists every file family.sh must fetch', () => {
     const root = path.join(here, '..');
     const walk = (d) => fs.readdirSync(path.join(root, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
-    const want = [...['bin', 'lib', 'family', 'security'].flatMap(walk), 'family.json'].sort();
+    const want = [...['bin', 'cron', 'lib', 'family', 'security'].flatMap(walk), 'family.json'].sort();
     const listed = fs.readFileSync(path.join(root, 'MANIFEST'), 'utf8').split('\n').filter(Boolean).sort();
     // A file missing here is missing on every machine: 29.10.2026, lib/auth-rules.mjs
     // was not listed and `sh scripts/family.sh` failed in every repo.

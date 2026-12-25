@@ -84,6 +84,7 @@ export const hasWwwTwin = (origin) => new URL(origin).hostname.split('.').length
 
 async function fetchText(url, ms = 15000) {
   const ctl = AbortSignal.timeout(ms);
+  // security: raw-fetch the probe reads the family site it was asked to check (family.json origins), nothing a visitor chose
   const res = await fetch(url, { redirect: 'follow', signal: ctl, headers: { 'user-agent': 'inite-security-probe/1 (+https://inite.ai)' } });
   const body = (await res.text()).slice(0, 4096);
   return { res, body };
@@ -103,6 +104,7 @@ export async function probeSite(origin) {
   if (hasWwwTwin(base)) {
     const www = base.replace('://', '://www.');
     try {
+      // security: raw-fetch the probe reads the family site it was asked to check (family.json origins), nothing a visitor chose
       const res = await fetch(`${www}/x?q=1`, { redirect: 'manual', signal: AbortSignal.timeout(10000), headers: { 'user-agent': 'inite-security-probe/1 (+https://inite.ai)' } });
       problems.push(...wwwProblems(base, res.status, res.headers.get('location')));
     } catch (e) {

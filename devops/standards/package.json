@@ -1,0 +1,18 @@
+{
+  "name": "@inite/standards",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The family contract, checked (bin/inite-standards.mjs). Not a workspace package and installs nothing: family.sh fetches this directory as plain files (MANIFEST). This file only declares what `inite-standards layout` borrows from the repo it runs in.",
+  "type": "module",
+  "bin": {
+    "inite-standards": "./bin/inite-standards.mjs"
+  },
+  "peerDependencies": {
+    "playwright-core": ">=1.49.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    }
+  }
+}

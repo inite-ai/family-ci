@@ -1,0 +1,183 @@
+{
+ "_": [
+  "Every family site's public pages the layout scan draws on production (inite-standards layout --family [--issue]), the full device matrix.",
+  "Seeded from the family responsive audit of 20.11.2026. A new site, or a new public page type, is added in the PR that ships it."
+ ],
+ "routes": [
+  {
+   "path": "https://inite.ai/en",
+   "source": "live",
+   "site": "initeai"
+  },
+  {
+   "path": "https://inite.ai/en/pricing",
+   "source": "live",
+   "site": "initeai"
+  },
+  {
+   "path": "https://inite.ai/en/blog/aeo-complete-guide-2026",
+   "source": "live",
+   "site": "initeai"
+  },
+  {
+   "path": "https://inite.ai/en/atlas/claude.com",
+   "source": "live",
+   "site": "initeai"
+  },
+  {
+   "path": "https://inite.ai/en/analyze",
+   "source": "live",
+   "site": "initeai"
+  },
+  {
+   "path": "https://www.inite.health/en",
+   "source": "live",
+   "site": "health"
+  },
+  {
+   "path": "https://www.inite.health/app/atlantica-health",
+   "source": "live",
+   "site": "health"
+  },
+  {
+   "path": "https://www.inite.health/app/atlantica-health/book",
+   "source": "live",
+   "site": "health"
+  },
+  {
+   "path": "https://www.inite.health/app/phuket-wellness",
+   "source": "live",
+   "site": "health"
+  },
+  {
+   "path": "https://inite.rent/en",
+   "source": "live",
+   "site": "rent"
+  },
+  {
+   "path": "https://break3.app/",
+   "source": "live",
+   "site": "break3"
+  },
+  {
+   "path": "https://inite.studio/en",
+   "source": "live",
+   "site": "studio"
+  },
+  {
+   "path": "https://inite.studio/en/pricing",
+   "source": "live",
+   "site": "studio"
+  },
+  {
+   "path": "https://inite.estate/en",
+   "source": "live",
+   "site": "estate"
+  },
+  {
+   "path": "https://inite.services/en",
+   "source": "live",
+   "site": "services"
+  },
+  {
+   "path": "https://inite.shop/en",
+   "source": "live",
+   "site": "shop"
+  },
+  {
+   "path": "https://inite.shop/app/inite-demo",
+   "source": "live",
+   "site": "shop"
+  },
+  {
+   "path": "https://inite.training/en",
+   "source": "live",
+   "site": "training"
+  },
+  {
+   "path": "https://inite.food/en",
+   "source": "live",
+   "site": "food"
+  },
+  {
+   "path": "https://inite.food/app/inite-demo",
+   "source": "live",
+   "site": "food"
+  },
+  {
+   "path": "https://inite.travel/en",
+   "source": "live",
+   "site": "travel"
+  },
+  {
+   "path": "https://inite.events/en",
+   "source": "live",
+   "site": "events"
+  },
+  {
+   "path": "https://inite.club/en",
+   "source": "live",
+   "site": "club"
+  },
+  {
+   "path": "https://inite.education/en",
+   "source": "live",
+   "site": "education"
+  },
+  {
+   "path": "https://inite.education/en/catalog",
+   "source": "live",
+   "site": "education"
+  },
+  {
+   "path": "https://inite.education/en/course/marketing-analytics",
+   "source": "live",
+   "site": "education"
+  },
+  {
+   "path": "https://inite.solutions/en",
+   "source": "live",
+   "site": "solutions"
+  },
+  {
+   "path": "https://inite.solutions/en/voiceai/demo",
+   "source": "live",
+   "site": "solutions"
+  },
+  {
+   "path": "https://inite.digital/en",
+   "source": "live",
+   "site": "digital"
+  },
+  {
+   "path": "https://floripa.info/",
+   "source": "live",
+   "site": "floripa"
+  },
+  {
+   "path": "https://floripa.info/afisha",
+   "source": "live",
+   "site": "floripa"
+  },
+  {
+   "path": "https://auth.inite.ai/login",
+   "source": "live",
+   "site": "auth"
+  },
+  {
+   "path": "https://auth.inite.ai/register",
+   "source": "live",
+   "site": "auth"
+  },
+  {
+   "path": "https://billing.inite.ai/",
+   "source": "live",
+   "site": "billing"
+  },
+  {
+   "path": "https://billing.inite.ai/catalog",
+   "source": "live",
+   "site": "billing"
+  }
+ ]
+}

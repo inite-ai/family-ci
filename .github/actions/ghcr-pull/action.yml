@@ -1,0 +1,47 @@
+name: Pull private family images (host)
+description: |
+  On the shared host's runner: pulls images from the family's private
+  registry (ghcr.io/inite-ai/...) with the job's own token and leaves no
+  login behind. The job grants `packages: read`; no long-lived registry
+  token lives on the host or in the repo's secrets.
+
+      deploy:
+        runs-on: [self-hosted, sfo]
+        permissions:
+          contents: read
+          packages: read
+        steps:
+          - uses: inite-ai/family-ci/.github/actions/ghcr-pull@main
+            with:
+              images: ghcr.io/inite-ai/<name>:${{ github.sha }}
+
+  The job token reads a package its own repository's workflow pushed (the
+  package is linked to the repository on its first push). An image another
+  repository pushed is read only after that package's settings grant this
+  repository "Read" under Manage Actions access.
+
+  After the step the images are local: `docker compose up` and `docker run`
+  find them without asking the registry. pull.sh beside this file says how
+  the token is kept away from the host's own Docker config and credential
+  store (there is no `docker login`).
+inputs:
+  images:
+    description: Image references, one per line or space separated (ghcr.io/inite-ai/<name>:<tag> or @sha256:...).
+    required: true
+  token:
+    description: The token that reads the packages. Default is the job's own.
+    required: false
+    default: ${{ github.token }}
+  username:
+    required: false
+    default: ${{ github.actor }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PULL_IMAGES: ${{ inputs.images }}
+        PULL_TOKEN: ${{ inputs.token }}
+        PULL_USER: ${{ inputs.username }}
+        PULL_SCRIPT: ${{ github.action_path }}/pull.sh
+      run: bash "$PULL_SCRIPT"

@@ -93,6 +93,23 @@ describe('render: the compose file', () => {
     assert.match(renderCompose({ ...RENT, image: 'mikefluff/initerent' }).problems[0], /no tag/);
     assert.match(renderCompose({ ...RENT, domains: 'inite.rent www.inite.shop' }).problems[0], /not in the list/);
   });
+  it('replicas opt in: no fixed name, that many copies, the app as their network alias', () => {
+    const r = renderCompose({ ...RENT, replicas: '3' });
+    assert.deepEqual(r.problems, []);
+    assert.equal(r.replicas, 3);
+    assert.doesNotMatch(r.text, /container_name:/);
+    assert.match(r.text, /\n {4}deploy:\n {6}replicas: 3\n/);
+    assert.match(r.text, /networks:\n {6}traefik-global:\n {8}aliases:\n {10}- "initerent"\n/);
+    // The routers and the service are the same: Traefik balances over the copies.
+    assert.match(r.text, /services\.initerent-r41-1\.loadbalancer\.server\.port=3000/);
+    assert.deepEqual(edgeProblems(r.text), []);
+    assert.deepEqual(pinnedImageProblems(r.text), []);
+  });
+  it('blank replicas renders exactly what it did before; a bad number is refused', () => {
+    assert.equal(renderCompose({ ...RENT, replicas: '' }).text, text);
+    assert.equal(renderCompose({ ...RENT, replicas: undefined }).text, text);
+    for (const bad of ['0', '11', 'two', '-1', '1.5']) assert.match(renderCompose({ ...RENT, replicas: bad }).problems[0], /replicas/, bad);
+  });
   it('the first non-www host is canonical', () => {
     assert.equal(parseDomains('www.inite.rent inite.rent').canonical, 'inite.rent');
     assert.equal(parseDomains('auth.inite.ai').www.length, 0);
@@ -114,9 +131,12 @@ case "$1" in
         [ "$2" = --help ] && { echo "  --wait  Wait for services"; exit 0; }
         [ "\${UP_EXIT:-0}" = 0 ] || exit 1
         img=$(sed -n 's/^    image: "\(.*\)"$/\1/p' "$file")
-        printf '%s\n%s\nid-%s\n' "$img" "$proj" "$proj" > "$S/c/$APP"; exit 0 ;;
-      run) exit "\${MIGRATE_EXIT:-0}" ;;
-      down) c "$APP" && [ "$(sed -n 2p "$S/c/$APP")" = "$proj" ] && rm -f "$S/c/$APP"; exit 0 ;;
+        n=$(sed -n 's/^      replicas: \([0-9]*\)$/\1/p' "$file")
+        if [ -z "$n" ]; then printf '%s\n%s\nid-%s\n' "$img" "$proj" "$proj" > "$S/c/$APP"; exit 0; fi
+        i=1; while [ "$i" -le "$n" ]; do printf '%s\n%s\nid-%s-%s\n' "$img" "$proj" "$proj" "$i" > "$S/c/$proj-$APP-$i"; i=$((i + 1)); done; exit 0 ;;
+      run) case "$*" in *-seed*) exit "\${SEED_EXIT:-0}" ;; esac; exit "\${MIGRATE_EXIT:-0}" ;;
+      ps) for f in "$S"/c/*; do [ -f "$f" ] && [ "$(sed -n 2p "$f")" = "$proj" ] && sed -n 3p "$f"; done; exit 0 ;;
+      down) for f in "$S"/c/*; do [ -f "$f" ] && [ "$(sed -n 2p "$f")" = "$proj" ] && rm -f "$f"; done; exit 0 ;;
       logs) exit 0 ;;
     esac ;;
   network) exit 0 ;;
@@ -131,7 +151,11 @@ case "$1" in
   container) c "$3"; exit $? ;;
   exec)
     if [ "$2" = traefik-global ]; then cat "$S/edge.yml" 2>/dev/null; exit 0; fi
-    img=$(sed -n 1p "$S/c/$2"); echo "{\"sha\":\"\${VERSION_SAYS:-\${img##*:}}\"}"; exit 0 ;;
+    f="$S/c/$2"
+    [ -f "$f" ] || for g in "$S"/c/*; do [ "$(sed -n 3p "$g")" = "$2" ] && f=$g; done
+    img=$(sed -n 1p "$f"); says=\${VERSION_SAYS:-\${img##*:}}
+    [ -n "\${LIAR:-}" ] && [ "$(sed -n 3p "$f")" = "$LIAR" ] && says=ffffffff
+    echo "{\"sha\":\"$says\"}"; exit 0 ;;
   ps) for f in "$S"/c/"$APP"*; do [ -f "$f" ] && sed -n 3p "$f"; done; exit 0 ;;
   rename) mv "$S/c/$2" "$S/c/$3"; exit 0 ;;
   stop) exit 0 ;;
@@ -260,6 +284,68 @@ describe('deploy.sh against a fake docker', () => {
     const again = h.run('rollback');
     assert.notEqual(again.status, 0);
     assert.match(again.stdout, /someone deployed since|not mikefluff/);
+  });
+
+  it('a seed runs once after the migration, before the swap; a failed seed changes nothing', () => {
+    const h = host();
+    assert.equal(h.run('deploy', { MIGRATE: 'npx prisma migrate deploy', SEED: 'node seed.mjs' }).status, 0);
+    const calls = h.calls();
+    const migrate = calls.indexOf('--name initerent-r41-1-migrate');
+    const seed = calls.indexOf('--name initerent-r41-1-seed');
+    const up = calls.indexOf('up -d --wait');
+    assert.ok(migrate >= 0 && seed > migrate && up > seed, calls);
+    const h2 = host();
+    const r = h2.run('deploy', { SEED: 'node seed.mjs', SEED_EXIT: '2' });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /the seed failed/);
+    assert.doesNotMatch(h2.calls(), /rename|up -d/);
+    assert.equal(h2.live(), 'mikefluff/initerent:latest');
+  });
+
+  const copies = (h) => fs.readdirSync(path.join(h.state, 'c')).sort();
+
+  it('replicas: the heredoc container is retired only after every new copy is healthy and reports the commit', () => {
+    const h = host();
+    const r = h.run('deploy', { REPLICAS: '3' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(copies(h), ['initerent-r41-1-initerent-1', 'initerent-r41-1-initerent-2', 'initerent-r41-1-initerent-3']);
+    const calls = h.calls();
+    for (const i of [1, 2, 3]) assert.match(calls, new RegExp(`exec id-initerent-r41-1-${i} `));
+    assert.ok(calls.indexOf('stop -t 30 id-heredoc') > calls.lastIndexOf('exec id-initerent-r41-1-3'), calls);
+    assert.equal(h.read('.deployed').trim(), `mikefluff/initerent:${SHA}`);
+    assert.match(h.read('docker-compose.yml'), /replicas: 3/);
+  });
+
+  it('replicas: the next deploy retires every old copy, and the one before is recorded for a rollback', () => {
+    const h = host();
+    assert.equal(h.run('deploy', { REPLICAS: '2' }).status, 0);
+    const next = 'fedcba9876543210fedcba9876543210fedcba98';
+    const r = h.run('deploy', { REPLICAS: '2', SHA: next, EDGE_SUFFIX: 'r42-1' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(copies(h), ['initerent-r42-1-initerent-1', 'initerent-r42-1-initerent-2']);
+    assert.match(h.calls(), /stop -t 30 id-initerent-r41-1-1/);
+    assert.match(h.calls(), /stop -t 30 id-initerent-r41-1-2/);
+    assert.equal(h.read('.previous').trim(), `mikefluff/initerent:${SHA}`);
+    const back = h.run('rollback', { REPLICAS: '2', SHA: next, EDGE_SUFFIX: 'r42-1' });
+    assert.equal(back.status, 0, back.stdout + back.stderr);
+    assert.equal(h.read('.deployed').trim(), `mikefluff/initerent:${SHA}`);
+  });
+
+  it('replicas: one copy with another commit sends the whole new set away; the old container keeps serving', () => {
+    const h = host();
+    const r = h.run('deploy', { REPLICAS: '3', LIAR: 'id-initerent-r41-1-2' });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout, /does not report/);
+    assert.deepEqual(copies(h), ['initerent']);
+    assert.equal(h.live(), 'mikefluff/initerent:latest');
+    assert.doesNotMatch(h.calls(), /stop -t 30/);
+  });
+
+  it('replicas: a number out of range stops before anything is pulled', () => {
+    const h = host();
+    const r = h.run('deploy', { REPLICAS: '40' });
+    assert.notEqual(r.status, 0);
+    assert.doesNotMatch(h.calls(), /\bpull\b/);
   });
 
   it('cleanup removes only this app\'s images beyond the newest three, never the live or previous one', () => {

@@ -16,11 +16,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { pins } from './pin.mjs';
+import { pins, retargetRegistry } from './pin.mjs';
 import { loadRepo } from './repo.mjs';
 import { bumpSubmodule, repack } from './vendor.mjs';
 import { branchEvents } from './doors.mjs';
 import { selfHostedJob } from './workflows.mjs';
+import { REGISTRY, visibilityOf } from './visibility.mjs';
 
 export const BRANCH = 'chore/inite-shared-pin';
 export const BOT = { name: 'inite-pin-bot', email: 'inite-pin-bot@users.noreply.github.com' };
@@ -49,6 +50,9 @@ export function planBumps(rows, head) {
       plan.current.push({ repo: r.repo, why: 'no inite-shared pin' });
     } else if (!stale.length) {
       plan.current.push({ repo: r.repo, why: `at ${head.slice(0, 7)}` });
+    } else if (r.public && stale.some((p) => p.kind === 'tarball')) {
+      // A re-pack would commit the compiled package again (lib/visibility.mjs).
+      plan.skipped.push({ repo: r.repo, why: 'a public repo: its tarballs are not re-packed; it takes the packages from the private registry (devops/publish/README.md)', stale });
     } else if (r.hostTests?.length) {
       plan.skipped.push({ repo: r.repo, why: `tests run on a self-hosted runner on the production host (${r.hostTests.join(', ')}); move them to GitHub-hosted runners first`, stale });
     } else {
@@ -90,13 +94,65 @@ export function lockRefresh(pm, moved) {
   return ['npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']];
 }
 
-/** Move a checked-out repo's pins to `commit` of the inite-shared checkout `shared` and refresh its lock. */
-export function updatePins(root, shared, commit) {
+/**
+ * Move a checked-out repo's pins to `commit` of the inite-shared checkout
+ * `shared` and refresh its lock. `add` vendors more packages (by folder name).
+ */
+export function updatePins(root, shared, commit, { add = [] } = {}) {
   const moved = [];
   if (bumpSubmodule(root, commit)) moved.push('inite-shared');
-  moved.push(...repack(root, shared, commit).map((r) => r.to));
+  moved.push(...repack(root, shared, commit, { add }).map((r) => r.to));
   const lock = lockRefresh(loadRepo(root).pm, moved);
   if (lock) sh(lock[0], lock[1], root);
+  moved.push(...moveRegistryPins(root, shared, commit));
+  return moved;
+}
+
+/** The folder holding the lockfile a package.json installs from: its own, else the nearest above it. */
+export function lockDirOf(file, has) {
+  let dir = path.posix.dirname(file);
+  for (;;) {
+    for (const [lock, pm] of [['pnpm-lock.yaml', 'pnpm'], ['package-lock.json', 'npm']]) {
+      if (has(dir === '.' ? lock : `${dir}/${lock}`)) return { dir, pm };
+    }
+    if (dir === '.') return null;
+    dir = path.posix.dirname(dir);
+  }
+}
+
+/**
+ * Registry pins (lib/pin.mjs) moved to `commit`: each package.json rewritten,
+ * then the lock beside it refreshed. The version has to be in the registry
+ * first: publish-packages.yml puts it there for every commit of main that
+ * changes packages/. One that is not there yet throws with `waiting` set,
+ * and the next run moves the pin.
+ */
+export function moveRegistryPins(root, shared, commit) {
+  const repo = loadRepo(root);
+  const versionOf = (pkg) => JSON.parse(sh('git', ['show', `${commit}:packages/${pkg}/package.json`], shared)).version;
+  const moved = [];
+  const locks = new Map();
+  for (const file of new Set(pins(repo).filter((p) => p.kind === 'registry').map((p) => p.file))) {
+    const pj = JSON.parse(repo.read(file));
+    const hits = retargetRegistry(pj, versionOf, commit);
+    if (!hits.length) continue;
+    for (const { spec } of hits) {
+      const wanted = spec.replace(/^npm:/, '');
+      try {
+        sh('npm', ['view', wanted, 'version', `--@inite-ai:registry=${REGISTRY}`], root, { timeout: 60000 });
+      } catch (err) {
+        throw Object.assign(new Error(`${wanted} is not in the private registry yet (or this run has no token that reads it): publish-packages.yml publishes it, the next run moves the pin`), { waiting: true, cause: err });
+      }
+    }
+    fs.writeFileSync(path.join(root, file), JSON.stringify(pj, null, 2) + '\n');
+    moved.push(...hits.map((h) => `${file}: ${h.name}`));
+    const lock = lockDirOf(file, repo.tracked);
+    if (lock) locks.set(lock.dir, lock.pm);
+  }
+  for (const [dir, pm] of locks) {
+    const [cmd, args] = lockRefresh(pm, moved);
+    sh(cmd, args, path.join(root, dir));
+  }
   return moved;
 }
 
@@ -111,7 +167,8 @@ export function readRow(repo, workdir) {
   const dir = path.join(workdir, repo);
   sh('gh', ['repo', 'clone', `${ORG}/${repo}`, dir, '--', '-q', '--depth', '1'], workdir);
   const loaded = loadRepo(dir);
-  return { repo, dir, pins: pins(loaded), hostTests: testsOnHost(workflowsOf(dir)) };
+  // Not private for certain is public here: a tarball is never re-packed into it.
+  return { repo, dir, pins: pins(loaded), hostTests: testsOnHost(workflowsOf(dir)), public: visibilityOf(dir).visibility !== 'private' };
 }
 
 const MANIFESTS = new Set(['package.json', 'package-lock.json', 'pnpm-lock.yaml']);
@@ -175,7 +232,8 @@ export function pinBump({ family, shared, head, only = null, dry = false, log = 
     try {
       results.push(bumpRepo(row, shared, head, { dry }));
     } catch (err) {
-      results.push({ repo: b.repo, status: 'failed', error: String(err.stderr ?? err.message).split('\n').slice(0, 3).join(' ') });
+      if (err.waiting) results.push({ repo: b.repo, status: 'waiting', error: err.message });
+      else results.push({ repo: b.repo, status: 'failed', error: String(err.stderr ?? err.message).split('\n').slice(0, 3).join(' ') });
     }
   }
   fs.rmSync(workdir, { recursive: true, force: true });

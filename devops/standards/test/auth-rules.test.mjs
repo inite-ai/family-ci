@@ -29,7 +29,7 @@ function repoWith(files) {
   return loadRepo(dir);
 }
 
-const PKG = JSON.stringify({ name: 'x', dependencies: { next: '16.4.3', '@inite/auth': 'workspace:*' } });
+const PKG = JSON.stringify({ name: 'x', dependencies: { next: '16.4.6', '@inite/auth': 'workspace:*' } });
 const KIT = `import { createIniteAuth } from '@inite/auth/next';\nexport const auth = createIniteAuth();\n`;
 const ROUTE = `import { auth } from '@/lib/auth';\nexport const { GET, POST } = auth.route;\n`;
 const rule = (id) => AUTH_RULES.find((r) => r.id === id);
@@ -64,6 +64,34 @@ describe('auth rules', () => {
     }
     // A TypeScript import is not read as Python.
     assert.deepEqual(run('auth-no-own-jwt', repoWith({ 'package.json': PKG, 'src/a.ts': `import jwtDecodeLike from './x'` })), []);
+  });
+
+  it('auth-no-own-jwt: passport-jwt and jwks-rsa are a verifier of its own', () => {
+    for (const body of [`import { Strategy } from 'passport-jwt'`, `const jwks = require('jwks-rsa')`]) {
+      assert.equal(run('auth-no-own-jwt', repoWith({ 'package.json': PKG, 'src/lib/auth.ts': KIT, 'src/a.ts': body })).length, 1, body);
+    }
+  });
+
+  it('auth-revocation: the kit passes; turning the feed off, or a verifier that never reads it, fails', () => {
+    assert.deepEqual(run('auth-revocation', good()), []);
+    const off = repoWith({ 'package.json': PKG, 'src/lib/auth.ts': `import { createIniteAuth } from '@inite/auth/next';\nexport const auth = createIniteAuth({ revocation: false });\n` });
+    assert.match(run('auth-revocation', off)[0], /turned off/);
+    // In a test it is how a test injects keys: not read.
+    assert.deepEqual(run('auth-revocation', repoWith({ 'package.json': PKG, 'src/lib/auth.ts': KIT, 'src/lib/auth.test.ts': `createIniteAuth({ revocation: false })` })), []);
+
+    for (const [file, body] of [
+      ['src/guard.ts', `await jwtVerify(token, createRemoteJWKSet(new URL(u)))`],
+      ['src/jwt.strategy.ts', `import { ExtractJwt, Strategy } from 'passport-jwt'`],
+      ['web/mcp/inite_auth.py', `claims = jwt.decode(token, key, algorithms=["RS256"])`],
+    ]) {
+      const own = repoWith({ 'package.json': PKG, 'src/lib/auth.ts': KIT, [file]: body });
+      assert.match(run('auth-revocation', own)[0], /nothing in the repo reads \/v1\/oauth\/revocations/, file);
+      // The same verifier in a repo that reads the feed.
+      const reads = repoWith({ 'package.json': PKG, 'src/lib/auth.ts': KIT, [file]: body, 'src/revocation.ts': `const FEED = issuer + '/v1/oauth/revocations'` });
+      assert.deepEqual(run('auth-revocation', reads), [], file);
+    }
+    const idp = repoWith({ 'package.json': PKG, '.inite/standards.json': '{"profile":"node","auth":"idp"}', 'src/x.ts': `await jwtVerify(t, k)` });
+    assert.deepEqual(run('auth-revocation', idp), []);
   });
 
   it('auth-no-own-jwt: jsonwebtoken, jose signing/verifying, a hand-rolled OAuth client', () => {

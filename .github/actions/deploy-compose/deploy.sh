@@ -11,7 +11,9 @@
 #
 # A deploy, in order; nothing on the host changes before step 3:
 #   1. the env file is rendered (mode 600) and the image pulled by commit;
-#   2. the migration, if any, runs in the new image with the new env;
+#   2. the migration, then the seed, if any, run once in the new image with
+#      the new env (never in the entrypoint: with replicas, each copy would
+#      run them at boot, at once);
 #   3. the running container is renamed, not stopped: it keeps serving under
 #      its own routers while the new one starts under a compose project and
 #      routers of this deploy's own (a fixed project would make compose stop
@@ -22,6 +24,11 @@
 #   6. only then is the old container stopped (SIGTERM, 30 s) and removed.
 # If 4 or 5 fails, the new container goes, the old one takes its name back
 # and the files are restored: production never stopped serving.
+#
+# REPLICAS (blank: one container named after the app, as before) runs that
+# many copies under this deploy's project, unnamed, each aliased as the app
+# on traefik-global; step 5 asks every copy for the commit, and step 6
+# retires every old copy only once all new ones are healthy.
 #
 # What it never does: a host-wide prune, `down -v`, `--remove-orphans`, or
 # removing anything that is not this app's (deploy-no-host-wide-destroy).
@@ -90,7 +97,31 @@ pinned_image_of() {
 render_compose() { # ref edge priority -> docker-compose.yml.next
   APP="$APP" EDGE="$2" IMAGE_REF="$1" DOMAINS="${DOMAINS:-}" PORT="${PORT:-3000}" \
     HEALTH_PATH="${HEALTH_PATH:-/api/version}" HEALTH_COMMAND="${HEALTH_COMMAND:-}" VOLUMES="${VOLUMES:-}" ENV_FILE=.env PRIORITY="$3" \
-    node "$RENDER" compose > docker-compose.yml.next
+    REPLICAS="${REPLICAS:-}" node "$RENDER" compose > docker-compose.yml.next
+}
+
+# One step in the new image with the new env, before anything is swapped
+# (the migration, the seed). Returns non-zero with the files restored.
+one_off() { # label edge ref prev command
+  local label=$1 edge=$2 ref=$3 prev=$4 cmd=$5
+  say "→ $label in $ref"
+  if ! "${DC[@]}" -p "$edge" -f docker-compose.yml run --rm --no-deps -T --name "$edge-$label" -l traefik.enable=false "$APP" sh -c "$cmd"; then
+    restore_files
+    say "::error::the $label failed in $ref; nothing was swapped, production keeps ${prev:-what it had}"
+    return 1
+  fi
+}
+
+# The version path of one container must report the commit.
+reports_commit() { # container
+  local said
+  said=$(docker exec "$1" sh -c "wget -qO- -T 5 http://127.0.0.1:${PORT:-3000}${VERSION_PATH} 2>/dev/null || curl -fsS -m 5 http://127.0.0.1:${PORT:-3000}${VERSION_PATH}" 2>/dev/null || true)
+  if grep -qF "$EXPECT_SHA" <<<"$said"; then
+    say "✓ $VERSION_PATH reports ${EXPECT_SHA:0:8} ($1)"
+    return 0
+  fi
+  say "::error::$VERSION_PATH inside $1 does not report $EXPECT_SHA: ${said:0:200}"
+  return 1
 }
 
 restore_files() {
@@ -101,12 +132,14 @@ restore_files() {
 # Takes REF live with the env file ENV_SRC. Returns non-zero, with the old
 # container serving again, when the new one never becomes healthy.
 release() {
-  local ref=$1 env_src=$2 migrate=${3:-}
+  local ref=$1 env_src=$2 migrate=${3:-} seed=${4:-}
   local edge priority stamp old_ids prev
   edge=$(printf '%s-%s' "$APP" "$SUFFIX" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_.\n-' '-')
   priority=$(date +%s)
   stamp=$(date +%s)
   prev=$(pinned_image_of "$APP")
+  # With replicas no container carries the app's name: what runs is what the last deploy recorded.
+  [ -n "$prev" ] || prev=$(cat .deployed 2>/dev/null || true)
   # This app's containers, whichever compose project made them (the first
   # deploy finds the one the old heredoc deploy made, project = directory).
   old_ids=$(docker ps -aq --filter "label=com.docker.compose.service=$APP" --filter "name=^$APP")
@@ -127,14 +160,8 @@ release() {
     }
   done
 
-  if [ -n "$migrate" ]; then
-    say "→ migration in $ref"
-    if ! "${DC[@]}" -p "$edge" -f docker-compose.yml run --rm --no-deps -T --name "$edge-migrate" -l traefik.enable=false "$APP" sh -c "$migrate"; then
-      restore_files
-      say "::error::the migration failed in $ref; nothing was swapped, production keeps ${prev:-what it had}"
-      return 1
-    fi
-  fi
+  if [ -n "$migrate" ]; then one_off migrate "$edge" "$ref" "$prev" "$migrate" || return 1; fi
+  if [ -n "$seed" ]; then one_off seed "$edge" "$ref" "$prev" "$seed" || return 1; fi
 
   if docker container inspect "$APP" >/dev/null 2>&1; then docker rename "$APP" "$APP-retiring-$stamp"; fi
   say "→ starting $ref as $APP (project $edge)"
@@ -143,13 +170,20 @@ release() {
     say "::error::$APP ($ref) never became healthy"
     ok=0
   elif [ -n "${VERSION_PATH:-}" ] && [ -n "${EXPECT_SHA:-}" ]; then
-    local said
-    said=$(docker exec "$APP" sh -c "wget -qO- -T 5 http://127.0.0.1:${PORT:-3000}${VERSION_PATH} 2>/dev/null || curl -fsS -m 5 http://127.0.0.1:${PORT:-3000}${VERSION_PATH}" 2>/dev/null || true)
-    if grep -qF "$EXPECT_SHA" <<<"$said"; then
-      say "✓ $VERSION_PATH reports ${EXPECT_SHA:0:8}"
+    if [ -z "${REPLICAS:-}" ]; then
+      reports_commit "$APP" || ok=0
     else
-      say "::error::$VERSION_PATH inside $APP does not report $EXPECT_SHA: ${said:0:200}"
-      ok=0
+      # Every copy, by id: they have no fixed name.
+      local ids n=0 cid
+      ids=$("${DC[@]}" -p "$edge" -f docker-compose.yml ps -q "$APP" 2>/dev/null || true)
+      for cid in $ids; do
+        n=$((n + 1))
+        reports_commit "$cid" || ok=0
+      done
+      if [ "$n" -lt "$REPLICAS" ]; then
+        say "::error::$n of $REPLICAS copies of $APP are running"
+        ok=0
+      fi
     fi
   fi
   if [ "$ok" = 0 ]; then
@@ -188,14 +222,28 @@ cleanup_images() {
 
 deploy() {
   preflight
+  if [ -n "${REPLICAS:-}" ]; then
+    REPLICAS=$(REPLICAS="$REPLICAS" node "$RENDER" replicas) || fail "REPLICAS is not a number from 1 to 10"
+  fi
   mkdir -p "$DIR"
   cd "$DIR"
   umask 077
   node "$RENDER" env .env.next
   unset SECRETS_JSON ENV_TEMPLATE
-  say "→ pulling $NEW"
-  docker pull -q "$NEW" >/dev/null
-  if ! EXPECT_SHA="$SHA" release "$NEW" .env.next "${MIGRATE:-}"; then
+  case "$NEW" in
+    ghcr.io/*)
+      # A private image: the step before this one pulled it with the run's
+      # token (.github/actions/ghcr-pull) and left no login on the host, so
+      # nothing here can ask the registry.
+      docker image inspect "$NEW" >/dev/null 2>&1 || fail "$NEW is not on the host: the ghcr-pull step before the deploy did not bring it; production is as it was"
+      say "✓ $NEW is on the host"
+      ;;
+    *)
+      say "→ pulling $NEW"
+      docker pull -q "$NEW" >/dev/null
+      ;;
+  esac
+  if ! EXPECT_SHA="$SHA" release "$NEW" .env.next "${MIGRATE:-}" "${SEED:-}"; then
     rm -f .env.next
     fail "$NEW was not deployed; production is as it was"
   fi
@@ -220,7 +268,7 @@ rollback() {
   SUFFIX="$SUFFIX-rb"
   # No migration: the schema stays where the release left it (check-migrations
   # refuses a change the previous version cannot run on).
-  if ! EXPECT_SHA="" release "$prev" .env.rollback ""; then
+  if ! EXPECT_SHA="" release "$prev" .env.rollback "" ""; then
     rm -f .env.rollback
     fail "the rollback to $prev failed too; $NEW keeps serving"
   fi

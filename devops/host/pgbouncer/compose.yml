@@ -1,0 +1,38 @@
+# pgbouncer for the shared host: every product's app containers reach their
+# Postgres through it, in transaction mode, so N replicas on M hosts share a
+# fixed number of server connections instead of opening a pool each.
+#
+# Installed by the owner (a host change, not a deploy; devops/host/pgbouncer/README.md):
+#
+#   /opt/pgbouncer/compose.yml       this file
+#   /opt/pgbouncer/pgbouncer.ini     ./pgbouncer.ini, with the [databases] lines filled in
+#   /opt/pgbouncer/userlist.txt      the auth user's SCRAM verifier, one line (mode 600, never in git)
+#
+#   cd /opt/pgbouncer && docker compose -p pgbouncer up -d --wait
+#
+# Its own compose project: a product's deploy never touches it (a deploy
+# owns its own app's containers only), and it never restarts traefik-global.
+# The image is pinned by digest (deploy-pinned-image).
+services:
+  pgbouncer:
+    image: "edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624"
+    container_name: "pgbouncer"
+    restart: unless-stopped
+    command: ["/usr/bin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
+    volumes:
+      - "./pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro"
+      - "./userlist.txt:/etc/pgbouncer/userlist.txt:ro"
+    expose:
+      - "6432"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6432 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - traefik-global
+networks:
+  # The network the apps and their Postgres already share on this host.
+  traefik-global:
+    external: true

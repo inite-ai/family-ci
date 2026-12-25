@@ -2,10 +2,12 @@
 #
 #   gate:
 #     uses: inite-ai/family-ci/.github/workflows/release-gate.yml@main
-#     permissions: { contents: read, checks: read, pull-requests: read }
+#     permissions: { contents: read, checks: read, pull-requests: read, statuses: read }
 #
-# A deploy goes out only for a commit main took through a green `ci`: the
-# commit's own check, or that of the PR it was merged from. A dispatch of a
+# A deploy goes out only for a commit main took through a green gate: the
+# `gate` commit status the local PR gate sets (family.sh gate <PR>, since
+# 17.11.2026) or a green `ci` check run, on the commit itself or on the PR it
+# was merged from. A dispatch of a
 # tag that was released before (a rollback) passes as it is: it passed when it
 # was released.
 name: family release gate
@@ -17,14 +19,17 @@ on:
         description: The release tag (or the dispatched ref).
         value: ${{ jobs.gate.outputs.tag }}
 
-# Reads the release (contents), the commit's ci check run (checks), and the
-# PR a squash merge came from (pull-requests): without the last, every
-# release of a merged PR is refused with a 403 (v2026.10.29 of estate,
-# services, strateg, initeaudit and shop, 29.10.2026).
-permissions:
-  contents: read
-  checks: read
-  pull-requests: read
+# Reads the release (contents), the commit's ci check run (checks), its
+# `gate` status (statuses), and the PR a squash merge came from
+# (pull-requests): without the last, every release of a merged PR is refused
+# with a 403 (v2026.10.29 of estate, services, strateg, initeaudit and shop,
+# 29.10.2026).
+#
+# No `permissions:` here on purpose: the token is the caller's gate job's, as
+# the caller grants it. A called workflow that asks for more than its caller
+# grants fails before it starts, so asking for `statuses: read` here would stop
+# every deploy whose caller does not grant it yet. A caller without it is read
+# by its `ci` check alone (lib/remote.mjs), as before.
 
 jobs:
   gate:
@@ -36,7 +41,7 @@ jobs:
     steps:
       - name: Family tools
         uses: inite-ai/family-ci/.github/actions/family@main
-      - name: Is this commit green on ci
+      - name: Is this commit green (gate or ci)
         id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,7 +57,7 @@ jobs:
             exit 0
           fi
           v=$(node "$INITE_FAMILY_DIR/bin/inite-standards.mjs" ci-verdict "$REPO" "$SHA") || {
-            echo "::error::$SHA has no green ci check ($v). Production takes only what main took through ci."
+            echo "::error::$SHA has no green gate status or ci check ($v). Production takes only what main took through the gate."
             exit 1
           }
-          echo "✓ ${SHA:0:8}: ci $v"
+          echo "✓ ${SHA:0:8}: $v"

@@ -7,6 +7,7 @@
 //   - the sink ratchet: risky code shapes counted per file and held to
 //     .inite/security-baseline.json, which only goes down. A new file with a
 //     raw fetch of a dynamic URL, an unsigned webhook, a mutation without an
+// security: inner-html the rule's own description of the sink, not a use of it
 //     authz call, an unscoped lookup by id, raw SQL or dangerouslySetInnerHTML
 //     fails; legacy ones are named in the record and shrink.
 //
@@ -15,6 +16,8 @@
 // e.g. `// security: raw-fetch BILLING_URL is our own service from env`.
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { renamedSince } from './ratchets.mjs';
 
 export const SECURITY = '.inite/security-baseline.json';
 
@@ -172,10 +175,12 @@ export function sinksIn(file, text) {
   const found = {};
   const imports = (name) => new RegExp(`from\\s+['"]@inite/security(?:/(?:web|server))?['"]`).test(text) && new RegExp(`\\b${name}\\b`).test(text);
 
+  // security: inner-html the rule's own pattern for the sink, not a use of it
   found['inner-html'] = count(/dangerouslySetInnerHTML/, 'inner-html', (l) => /renderSafeMarkdown|jsonForScript|escapeHtml/.test(l));
   found['raw-sql'] = count(/\$(?:query|execute)RawUnsafe\s*\(|\.(?:query|raw)\(\s*`[^`]*\$\{|sequelize\.query\(\s*`[^`]*\$\{/, 'raw-sql');
   const serverish = /(?:^|\/)(?:app\/api|pages\/api|src\/app\/api|lib|src\/lib|server|src\/server|src\/modules|src\/services|services|actions|src\/actions)\//.test(file) || /['"]use server['"]/.test(text);
   if (serverish && !imports('safeFetch')) {
+    // security: raw-fetch the rule's own description of the sink, not a call
     // fetch( whose first argument is not a plain string literal
     found['raw-fetch'] = count(/(?<![.\w])fetch\(\s*(?!['"][^'"$]*['"]\s*[,)])(?!`[^`$]*`\s*[,)])[^)\s]/, 'raw-fetch');
   }
@@ -223,8 +228,14 @@ function readRecord(text) {
   }
 }
 
-/** Problems: a sink above its record (or new), and a record that rose against the ref. */
-export function compareSinks(found, record, before = null) {
+/**
+ * Problems: a sink above its record (or new), and a record that rose against
+ * the ref. `renamed` (new path -> old path, git's own -M90% detection) lets a
+ * file's record follow a pure rename: the entry moves to the new name with the
+ * old number, the old name leaves the record, and it never rises
+ * (content-generator, 26.11.2026: app/layout.js -> .jsx for knip).
+ */
+export function compareSinks(found, record, before = null, renamed = new Map()) {
   const out = [];
   for (const [k, files] of Object.entries(found)) {
     for (const [f, n] of Object.entries(files)) {
@@ -235,7 +246,10 @@ export function compareSinks(found, record, before = null) {
   if (before) {
     for (const [k, files] of Object.entries(record ?? {})) {
       for (const [f, n] of Object.entries(files)) {
-        if (n > (before[k]?.[f] ?? 0)) out.push(`${SECURITY}: ${k} for ${f} rose to ${n}; the record only goes down`);
+        const from = renamed.get(f);
+        const moved = before[k]?.[f] === undefined && from !== undefined && before[k]?.[from] !== undefined && record[k]?.[from] === undefined;
+        const was = moved ? before[k][from] : (before[k]?.[f] ?? 0);
+        if (n > was) out.push(`${SECURITY}: ${k} for ${f} rose to ${n}${moved ? ` (renamed from ${from}, held ${was})` : ''}; the record only goes down`);
       }
     }
   }
@@ -256,7 +270,7 @@ export function checkSinks(repo, { against = null, update = false } = {}) {
   const file = path.join(repo.root, SECURITY);
   const record = readRecord(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
   const before = against ? readRecord(repo.readAt(against, SECURITY)) : null;
-  const problems = compareSinks(found, record, before);
+  const problems = compareSinks(found, record, before, before ? renamedSince(repo, against) : new Map());
   if (update && record) {
     const lowered = {};
     for (const [k, files] of Object.entries(record)) {

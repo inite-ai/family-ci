@@ -29,7 +29,7 @@ function repoWith(files) {
   return loadRepo(dir);
 }
 
-const PKG = (deps = {}) => JSON.stringify({ name: 'x', dependencies: { next: '16.4.3', '@inite/billing': 'workspace:*', ...deps } });
+const PKG = (deps = {}) => JSON.stringify({ name: 'x', dependencies: { next: '16.4.6', '@inite/billing': 'workspace:*', ...deps } });
 const run = (id, repo) => PAYMENT_RULES.find((r) => r.id === id).run(repo);
 
 const GOOD = {

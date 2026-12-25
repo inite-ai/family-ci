@@ -8,30 +8,55 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { ACCESS_MODEL_RULES } from './access-model.mjs';
+import { ACCESS_RULES } from './access-rules.mjs';
 import { ANALYTICS_RULES } from './analytics-rules.mjs';
 import { API_RULES } from './api-rules.mjs';
 import { AUTH_RULES } from './auth-rules.mjs';
 import { DEPLOY_RULES } from './deploy-rules.mjs';
+import { IMAGE_REGISTRY_RULES } from './image-registry.mjs';
 import { DOOR_RULE, PR_HOST_RULE } from './doors.mjs';
 import { ENV_RULES } from './env-rules.mjs';
+import { GATE_RULES } from './gate-rules.mjs';
 import { HOST_RULE } from './host-safety.mjs';
 import { PAYMENT_RULES } from './payment-rules.mjs';
+import { RUNTIME_CONFIG_RULES } from './runtime-config-rules.mjs';
 import { checkPins } from './pin.mjs';
-import { checkLintRecord, checkSizes } from './ratchets.mjs';
+import { checkLayoutRecord, checkLintRecord, checkSizes } from './ratchets.mjs';
+import { COPY_RULES } from './copy-rules.mjs';
 import { CONFIG, deployWorkflows, PROFILES } from './repo.mjs';
+import { SECRET_DIFF_RULES } from './secret-diff.mjs';
 import { credentialFileProblems, envFileProblems, keyProblems } from './secrets.mjs';
 import { SECURITY_RULES } from './security.mjs';
 import { SEO_RULES } from './seo-rules.mjs';
+import { SHELL_RULES } from './shell-rules.mjs';
+import { TIMER_RULES } from './timer-rules.mjs';
+import { UI_RULES } from './ui-rules.mjs';
+import { VISIBILITY_RULES } from './visibility.mjs';
+import { DEAD_CODE_RULES } from './dead-code.mjs';
+import { STATES_RULES } from './states-rules.mjs';
 import { deployProblems, jobIds, sharedCalls, triggers } from './workflows.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const FAMILY = JSON.parse(fs.readFileSync(path.join(here, '..', 'family.json'), 'utf8'));
 const WRAPPER = fs.readFileSync(path.join(here, '..', 'family', 'family.sh'), 'utf8');
+const SOURCE = 'devops/standards/family/family.sh';
 
 const NODE = ['next', 'node'];
 const ALL = PROFILES;
 
 const nodeMajor = (s) => (/(\d+)/.exec(s ?? '') ?? [])[1];
+
+/**
+ * The Node majors a workflow sets up with a literal: `node-version: 22`,
+ * `'22.x'`, `"v22"`. An expression (`${{ ... }}`) or node-version-file is the
+ * repo's own .nvmrc and passes.
+ */
+export function workflowNodeMajors(yml) {
+  const out = [];
+  for (const m of yml.matchAll(/^\s*node-version:\s*['"]?v?(\d+)[^\n]*$/gm)) out.push(m[1]);
+  return out;
+}
 
 export const RULES = [
   {
@@ -72,7 +97,11 @@ export const RULES = [
     run(repo) {
       const text = repo.read('scripts/family.sh');
       if (text === null) return ['scripts/family.sh is missing (copy inite-shared/devops/standards/family/family.sh)'];
-      return text === WRAPPER ? [] : ['scripts/family.sh differs from inite-shared/devops/standards/family/family.sh; copy it again'];
+      // inite-shared itself carries the original: its scripts/family.sh is that
+      // file (a link to it), so a PR that changes the wrapper is checked against
+      // its own copy, not against main's.
+      const own = repo.tracked(SOURCE) ? repo.read(SOURCE) : null;
+      return text === (own ?? WRAPPER) ? [] : ['scripts/family.sh differs from inite-shared/devops/standards/family/family.sh; copy it again'];
     },
   },
   {
@@ -122,7 +151,10 @@ export const RULES = [
   {
     id: 'node-version',
     profiles: NODE,
-    what: '.nvmrc names the Node major the Dockerfile runs',
+    // The gate runs on this major too (family/node.sh): 22.11.2026 the gate ran
+    // Node 24 while inite.food's deploy tested on 22, and a test passed one and
+    // failed the other.
+    what: '.nvmrc names the Node major the Dockerfile and the workflows run (and the gate runs on it)',
     run(repo) {
       const nvmrc = repo.read('.nvmrc');
       if (nvmrc === null) return ['no .nvmrc'];
@@ -131,6 +163,11 @@ export const RULES = [
       for (const f of repo.files.filter((x) => /(?:^|\/)Dockerfile[^/]*$/.test(x) && !x.startsWith('inite-shared/'))) {
         for (const m of (repo.read(f) ?? '').matchAll(/^FROM\s+(?:--platform=\S+\s+)?node:(\d+)/gm)) {
           if (m[1] !== want) out.push(`${f} runs node:${m[1]}, .nvmrc says ${want}`);
+        }
+      }
+      for (const f of repo.files.filter((x) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(x))) {
+        for (const v of workflowNodeMajors(repo.read(f) ?? '')) {
+          if (v !== want) out.push(`${f} sets up Node ${v}, .nvmrc says ${want} (node-version-file: .nvmrc keeps them one)`);
         }
       }
       return out;
@@ -217,23 +254,41 @@ export const RULES = [
     run: (repo, ctx) => (ctx.against ? checkLintRecord(repo, ctx.against) : []),
   },
   {
+    id: 'layout-record',
+    profiles: ALL,
+    debtable: false,
+    what: 'the layout record (.inite/layout-baseline.json) does not grow',
+    run: (repo, ctx) => (ctx.against ? checkLayoutRecord(repo, ctx.against) : []),
+  },
+  {
     id: 'secrets',
     profiles: ALL,
     debtable: false,
     what: 'no tracked env file, no key-shaped string',
     run: (repo) => [...envFileProblems(repo.files), ...credentialFileProblems(repo.files, repo.config.secrets?.allow ?? []), ...keyProblems(repo.root, repo.config.secrets?.allow ?? [])],
   },
+  // What a change adds, on every commit: the staged diff and the branch against the ref.
+  ...SECRET_DIFF_RULES,
+  // Private packages stay out of public repos (lib/visibility.mjs, 25.12.2026).
+  ...VISIBILITY_RULES,
+  // Every write route and every admin route meets a guard of the kit, or is named (24.12.2026).
+  ...ACCESS_RULES,
+  // ...and every route, action and back-office page meets a guard that reads the policy (lib/access-model.mjs, docs/ACCESS-MODEL.md; 25.12.2026).
+  ...ACCESS_MODEL_RULES,
   {
     id: 'ci-workflow',
     profiles: ALL,
-    what: ".github/workflows/ci.yml calls inite-shared's ci.yml on pull requests and ends in a job named ci",
+    // The gate runs on the developer's machine (gate-local, 17.11.2026); ci.yml
+    // is the same list on GitHub's runners, on a dispatch.
+    what: ".github/workflows/ci.yml calls inite-shared's ci.yml (on a dispatch, or on pull requests until gate-local) and ends in a job named ci",
     run(repo) {
       const text = repo.read('.github/workflows/ci.yml');
       if (text === null) return ['no .github/workflows/ci.yml'];
       const out = [];
       if (!sharedCalls(text).has('ci.yml')) out.push('ci.yml does not call inite-ai/inite-shared (or inite-ai/family-ci) /.github/workflows/ci.yml');
-      if (!triggers(text).has('pull_request')) out.push('ci.yml does not run on pull_request');
-      if (!jobIds(text).includes('ci')) out.push('ci.yml has no job "ci" (the check main requires)');
+      const on = triggers(text);
+      if (!on.has('workflow_dispatch') && !on.has('pull_request')) out.push('ci.yml runs on neither workflow_dispatch nor pull_request');
+      if (!jobIds(text).includes('ci')) out.push('ci.yml has no job "ci"');
       return out;
     },
   },
@@ -267,10 +322,16 @@ export const RULES = [
   DOOR_RULE,
   // A pull request is tested on GitHub's runners, not the host's (lib/doors.mjs; 06.11.2026).
   PR_HOST_RULE,
+  // ...and, since 17.11.2026, on the developer's machine, not on Actions (lib/gate-rules.mjs).
+  ...GATE_RULES,
+  // ...and its timers beside the app, not on Actions either (lib/timer-rules.mjs, cron/family-cron.sh; 17.11.2026).
+  ...TIMER_RULES,
   // A deploy removes only what it created (lib/host-safety.mjs; 25.10 and 30.10.2026).
   HOST_RULE,
   // The image is the commit; www and https are the edge's (lib/deploy-rules.mjs, deploy-compose.yml).
   ...DEPLOY_RULES,
+  // Family images and their build cache live in the private registry (lib/image-registry.mjs, 25.12.2026).
+  ...IMAGE_REGISTRY_RULES,
   // The security baseline (lib/security.mjs, .planning/family-security-baseline-2026-10.md).
   ...SECURITY_RULES,
   ...AUTH_RULES,
@@ -284,6 +345,17 @@ export const RULES = [
   ...API_RULES,
   // Analytics and the cookie banner from @inite/landing/consent (lib/analytics-rules.mjs, 15.11.2026).
   ...ANALYTICS_RULES,
+  // What can change is changed at runtime, not at build (lib/runtime-config-rules.mjs, packages/runtime-config, 16.11.2026).
+  ...RUNTIME_CONFIG_RULES,
+  // One family UI: the chat's look, no emoji, no flags, money in the reader's locale (lib/ui-rules.mjs, 22.11.2026).
+  ...UI_RULES,
+  // Dead code held to a record that only goes down (lib/dead-code.mjs, knip; 25.11.2026).
+  ...DEAD_CODE_RULES,
+  // The 404, error and loading states are the family's (lib/states-rules.mjs, 25.11.2026).
+  ...STATES_RULES,
+  ...SHELL_RULES,
+  // What a product says: no slop in its copy, held to a record (lib/copy-rules.mjs, lib/copy/; 23.11.2026).
+  ...COPY_RULES,
 ];
 
 /**
@@ -310,6 +382,21 @@ export function warnsOnly(id, today = new Date().toISOString().slice(0, 10)) {
   return typeof from === 'string' && today < from;
 }
 
+/** Strict ids the ref had and the repo no longer lists. */
+export function strictLoosened(repo, against) {
+  if (!against) return [];
+  const before = repo.readAt(against, CONFIG);
+  if (before === null) return [];
+  let was;
+  try {
+    was = JSON.parse(before).strict ?? [];
+  } catch {
+    return [];
+  }
+  const now = new Set(Array.isArray(repo.config.strict) ? repo.config.strict : []);
+  return (Array.isArray(was) ? was : []).filter((id) => !now.has(id));
+}
+
 /** Debt ids the ref did not have: new debt is refused. */
 export function newDebt(repo, against) {
   if (!against) return [];
@@ -326,8 +413,18 @@ export function newDebt(repo, against) {
 
 /** Runs every rule for the repo's profile. */
 export function check(repo, { against = null, offline = false, only = null, today = new Date().toISOString().slice(0, 10) } = {}) {
-  const ctx = { against, notes: [] };
+  // advisory: the rules whose problems are a warning in this repo for now (a
+  // ratchet whose baseline the repo has not written yet).
+  // urgent: the rules that fail now whatever their enforce date (no-private-vendor,
+  // when the change itself adds the private package).
+  const ctx = { against, offline, notes: [], advisory: new Set(), urgent: new Set() };
   const debt = repo.config.debt ?? {};
+  // A repo that has adopted a contract holds itself to the rule now
+  // (.inite/standards.json "strict": [rule ids]): the family's "enforce" date
+  // is only the backstop (owner, 22.11.2026: each rule is an error for a
+  // product as soon as that product is migrated). The list only grows: an id
+  // struck from it against the ref fails (the ratchet).
+  const strict = new Set(Array.isArray(repo.config.strict) ? repo.config.strict : []);
   const results = [];
   for (const rule of RULES) {
     if (!rule.profiles.includes(repo.profile)) continue;
@@ -347,7 +444,7 @@ export function check(repo, { against = null, offline = false, only = null, toda
     const debtable = typeof rule.debtable === 'function' ? rule.debtable(problems) : rule.debtable !== false;
     let status = problems.length ? 'fail' : 'ok';
     if (owed && problems.length && debtable) status = 'debt';
-    else if (!owed && problems.length && warnsOnly(rule.id, today)) status = 'warn';
+    else if (!owed && problems.length && (warnsOnly(rule.id, today) || ctx.advisory.has(rule.id)) && !strict.has(rule.id) && !ctx.urgent.has(rule.id)) status = 'warn';
     else if (owed && !problems.length) {
       status = 'fail';
       problems = [`paid: strike "${rule.id}" from the debt in ${CONFIG}`];
@@ -361,5 +458,13 @@ export function check(repo, { against = null, offline = false, only = null, toda
   for (const id of Object.keys(debt)) {
     if (!RULES.some((r) => r.id === id)) results.push({ id, status: 'fail', what: 'debt names a rule', problems: [`debt "${id}" names no rule`] });
   }
+  const strictProblems = [];
+  if (repo.config.strict !== undefined && !Array.isArray(repo.config.strict)) strictProblems.push(`${CONFIG}: "strict" is a list of rule ids`);
+  for (const id of strict) {
+    if (!RULES.some((r) => r.id === id)) strictProblems.push(`strict "${id}" names no rule`);
+    else if (id in debt) strictProblems.push(`"${id}" is both strict and debt: a migrated product carries no debt for it`);
+  }
+  for (const id of strictLoosened(repo, against)) strictProblems.push(`strict "${id}" was struck: a rule a product adopted stays an error (the list only grows)`);
+  if (strictProblems.length) results.push({ id: 'strict', status: 'fail', what: 'the strict list names rules and only grows', problems: strictProblems });
   return { results, notes: ctx.notes };
 }

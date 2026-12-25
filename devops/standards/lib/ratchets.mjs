@@ -1,5 +1,6 @@
-// The two records that only go down: big files and lint errors. Ported from
-// initeai's scripts/check-file-sizes.mjs and scripts/check-lint.mjs.
+// The records that only go down: big files, lint errors and the rendered
+// layout. Ported from initeai's scripts/check-file-sizes.mjs,
+// scripts/check-lint.mjs and scripts/layout-probe.mjs.
 //
 // - A file over LIMIT lines that the record does not hold fails; a held file
 //   fails when it grew past its record. `--update` lowers the record.
@@ -67,6 +68,31 @@ function recordAt(repo, ref, file) {
   return text ? JSON.parse(text) : null;
 }
 
+/** How similar a renamed file must stay to keep its record: git's -M threshold. */
+export const RENAME_SIMILARITY = 90;
+
+/**
+ * Files the index holds under a new name since `against`, as git itself finds
+ * renames (-M90%: the content at least 90% the same), new path -> old path.
+ * break3-frontend, 26.11.2026: 328 files that hold JSX became .jsx so knip
+ * can parse them, and four big ones read as "new files over 600".
+ */
+export function renamedSince(repo, against) {
+  const out = new Map();
+  if (!against) return out;
+  let text = '';
+  try {
+    text = git(repo.root, ['diff', '--cached', `-M${RENAME_SIMILARITY}%`, '--name-status', '--diff-filter=R', against]);
+  } catch {
+    return out;
+  }
+  for (const line of text.split('\n')) {
+    const [status, from, to] = line.split('\t');
+    if (status?.startsWith('R') && from && to) out.set(to, from);
+  }
+  return out;
+}
+
 /** Problems with file sizes; with update, writes the lowered record. */
 export function checkSizes(repo, { against = null, update = false } = {}) {
   const lines = countLines(repo);
@@ -74,9 +100,16 @@ export function checkSizes(repo, { against = null, update = false } = {}) {
   const problems = [];
   const before = recordAt(repo, against, SIZES);
   if (before) {
+    // A record follows its file through a pure rename: it moves (the old name
+    // leaves the record) and never rises; a rename that also grows the file
+    // still fails on its lines below.
+    const renamed = renamedSince(repo, against);
     for (const [p, n] of Object.entries(record)) {
-      if (before[p] === undefined) problems.push(`${SIZES} adds ${p} (${n}), which ${against} does not hold`);
-      else if (n > before[p]) problems.push(`${SIZES} raises ${p} from ${before[p]} to ${n}`);
+      const from = renamed.get(p);
+      const moved = before[p] === undefined && from !== undefined && before[from] !== undefined && record[from] === undefined;
+      const was = moved ? before[from] : before[p];
+      if (was === undefined) problems.push(`${SIZES} adds ${p} (${n}), which ${against} does not hold`);
+      else if (n > was) problems.push(`${SIZES} raises ${p} from ${was} to ${n}${moved ? ` (renamed from ${from})` : ''}`);
     }
   }
   for (const [p, n] of lines) {
@@ -113,21 +146,37 @@ function writeRecord(repo, file, value) {
   if (!fs.existsSync(full) || fs.readFileSync(full, 'utf8') !== text) fs.writeFileSync(full, text);
 }
 
+/**
+ * The checkout's own ESLint. None is an error, never a pass: lint that cannot
+ * run must not let a commit through as if it had read the files (25.11.2026).
+ * A global ESLint is not a stand-in: it cannot load the repo's config.
+ */
 function eslintBin(root) {
   const local = path.join(root, 'node_modules', '.bin', 'eslint');
-  return fs.existsSync(local) ? [local, []] : ['npx', ['--no-install', 'eslint']];
+  if (fs.existsSync(local)) return local;
+  throw new Error('lint cannot run: ESLint is not installed in this checkout (no node_modules/.bin/eslint). Install the packages, then run it again');
 }
 
-/** ESLint's JSON report for the repo (cached by content in node_modules/.cache). */
-export function runEslint(repo) {
-  const [bin, pre] = eslintBin(repo.root);
-  const targets = repo.config.lint?.paths ?? ['.'];
-  const argv = [...pre, '--cache', '--cache-strategy', 'content', '--cache-location', 'node_modules/.cache/eslint/', '--format', 'json', ...targets];
+/** Files ESLint reads, of a list of paths (the staged ones). */
+export const LINTABLE = /\.(?:[cm]?[jt]sx?)$/;
+
+/** ESLint's JSON report for the repo, or for given files (cached by content in node_modules/.cache). */
+export function runEslint(repo, files = null) {
+  // Given files (the hook's staged ones): only those, and a file the config
+  // ignores is not a warning.
+  const paths = repo.config.lint?.paths ?? ['.'];
+  const within = (f) => paths.some((p) => p === '.' || f === p || f.startsWith(p.replace(/\/?$/, '/')));
+  const targets = files ? ['--no-warn-ignored', ...files.filter(within)] : paths;
+  if (files && targets.length === 1) return [];
+  const bin = eslintBin(repo.root);
+  const argv = ['--cache', '--cache-strategy', 'content', '--cache-location', 'node_modules/.cache/eslint/', '--format', 'json', ...targets];
   let out;
   try {
     out = execFileSync(bin, argv, { cwd: repo.root, encoding: 'utf8', maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'inherit'] });
   } catch (err) {
-    if (!err.stdout) throw err;
+    // Errors in the files still print a report; a crash (a config that does
+    // not load, a missing plugin) prints none, and is the run's failure.
+    if (!err.stdout) throw new Error(`lint cannot run: ESLint stopped without a report (exit ${err.status ?? err.code}); its error is above`);
     out = err.stdout;
   }
   return JSON.parse(out);
@@ -188,8 +237,11 @@ export function checkLintRecord(repo, against) {
 }
 
 /** `inite-standards lint`: run ESLint and hold its errors to the record. */
-export function lint(repo, { update = false, seed = false, against = null } = {}) {
-  const results = runEslint(repo);
+export function lint(repo, { update = false, seed = false, against = null, files = null } = {}) {
+  // A part of the repo can be held to the record, never written into it.
+  if (files && (update || seed)) throw new Error('lint: --update and --seed read the whole repo, not given files');
+  if (files && !files.length) return { problems: [], files: 0, held: total(readRecord(repo, LINT)), warnings: 0 };
+  const results = runEslint(repo, files);
   const { found, warnings } = countErrors(results, repo.root);
   const record = readRecord(repo, LINT);
   if (seed) {
@@ -199,6 +251,43 @@ export function lint(repo, { update = false, seed = false, against = null } = {}
   const problems = [...lintRecordRises(record, recordAt(repo, against, LINT)), ...compareLint(found, record)];
   if (update && !problems.length) writeRecord(repo, LINT, lowerLint(record, found));
   return { problems, files: results.length, held: total(record), found: total(found), warnings };
+}
+
+// --- The layout record (.inite/layout-baseline.json, `inite-standards layout`) ---
+//
+// A list of findings the pages still have, each `route|viewport|rule|key`.
+// A finding it does not hold fails the layout gate; --update drops the ones
+// that are gone; against a ref the list may only lose lines.
+
+export const LAYOUT = '.inite/layout-baseline.json';
+
+export const layoutEntry = (v) => [v.route, v.viewport, v.rule, v.key].join('|');
+
+export function readLayout(text) {
+  if (!text) return [];
+  const body = JSON.parse(text);
+  return Array.isArray(body.violations) ? body.violations : [];
+}
+
+export function layoutText(entries) {
+  const body = {
+    _: 'Layout findings the pages still have (inite-standards layout). Only shrinks: fix a page, run `sh scripts/family.sh standards layout --update`, commit the shorter list. Each line: route|viewport|rule|component-key; viewport is a device id from devops/standards/lib/layout/devices.mjs, with :scene for menu, chat, demo, text200.',
+    violations: [...new Set(entries)].sort(),
+  };
+  return JSON.stringify(body, null, 1) + '\n';
+}
+
+/** Entries the record holds now that `before` did not: raising the limit. */
+export function layoutRises(now, before) {
+  if (!before) return [];
+  const had = new Set(before);
+  return now.filter((e) => !had.has(e)).map((e) => `${LAYOUT} adds "${e}", which the base does not hold: fix the page, do not record it`);
+}
+
+export function checkLayoutRecord(repo, against) {
+  if (!against) return [];
+  const before = repo.readAt(against, LAYOUT);
+  return layoutRises(readLayout(repo.read(LAYOUT)), before === null || before === undefined ? null : readLayout(before));
 }
 
 export function total(record) {

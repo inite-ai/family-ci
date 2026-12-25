@@ -8,7 +8,7 @@
 #   sh devops/standards/sync-family-ci.sh --dry    show what would change, push nothing
 #
 # What is mirrored: the reusable workflows (ci, release-gate, verify-deploy,
-# deploy-compose), the family and deploy-compose actions, devops/standards and
+# deploy-compose), the family, deploy-compose and ghcr-pull actions, devops/standards and
 # the host's Traefik edge file the deploy names (devops/host). Nothing else, and nothing secret lives in them. Calls
 # between them are rewritten from inite-shared to family-ci.
 set -eu
@@ -26,6 +26,7 @@ mkdir -p "$dst/.github/workflows" "$dst/.github/actions" "$dst/devops"
 for wf in ci.yml release-gate.yml verify-deploy.yml deploy-compose.yml; do cp ".github/workflows/$wf" "$dst/.github/workflows/$wf"; done
 cp -R .github/actions/family "$dst/.github/actions/family"
 cp -R .github/actions/deploy-compose "$dst/.github/actions/deploy-compose"
+cp -R .github/actions/ghcr-pull "$dst/.github/actions/ghcr-pull"
 cp -R devops/standards "$dst/devops/standards"
 cp -R devops/host "$dst/devops/host"
 find "$dst/.github" -type f -name '*.yml' -exec sed -i.bak 's#inite-ai/inite-shared/\.github/#inite-ai/family-ci/.github/#g' {} \;
@@ -36,8 +37,8 @@ cat >"$dst/README.md" <<MD
 The INITE family's shared CI tools, public so that public family repos can call them.
 
 **Generated. Do not edit here.** The source is inite-ai/inite-shared (private): the reusable workflows
-\`ci.yml\`, \`release-gate.yml\`, \`verify-deploy.yml\`, \`deploy-compose.yml\`, the \`family\` and
-\`deploy-compose\` actions, \`devops/standards\` and \`devops/host\`.
+\`ci.yml\`, \`release-gate.yml\`, \`verify-deploy.yml\`, \`deploy-compose.yml\`, the \`family\`,
+\`deploy-compose\` and \`ghcr-pull\` actions, \`devops/standards\` and \`devops/host\`.
 \`devops/standards/sync-family-ci.sh\` in inite-shared writes this repo.
 
 Mirrored from inite-shared@$sha.

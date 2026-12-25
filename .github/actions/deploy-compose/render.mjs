@@ -148,9 +148,26 @@ export function traefikLabels({ edge, served, www, port, priority }) {
 }
 
 /**
- * The compose file of one deploy: one service named after the app, the
- * container named after the app (the name other containers and the host
- * scripts reach it by), the image pinned by commit.
+ * `replicas`: blank keeps the single container named after the app (every
+ * deploy before multi-host). A number 1..10 opts in to replicas: compose
+ * runs that many copies of the service, none has a fixed name (a fixed name
+ * allows one), and each carries the app's name as a network alias, so other
+ * containers still reach `<app>` (Docker's DNS answers every replica) and
+ * Traefik balances the routers' service over all of them.
+ */
+export function parseReplicas(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return { replicas: null, problems: [] };
+  if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 10) return { replicas: null, problems: [`replicas "${raw}" is not a number from 1 to 10 (blank keeps one named container)`] };
+  return { replicas: Number(raw), problems: [] };
+}
+
+/**
+ * The compose file of one deploy: one service named after the app, the image
+ * pinned by commit. Without `replicas`, the container is named after the app
+ * (the name other containers and the host scripts reach it by); with
+ * `replicas`, that many unnamed copies, each aliased as the app on the
+ * network.
  */
 export function renderCompose(o) {
   const problems = [];
@@ -164,7 +181,8 @@ export function renderCompose(o) {
   if (!/^\/\S*$/.test(o.healthPath ?? '')) problems.push(`health path "${o.healthPath}" must start with /`);
   const d = parseDomains(o.domains);
   const v = parseVolumes(o.volumes, o.app);
-  problems.push(...d.problems, ...v.problems);
+  const rep = parseReplicas(o.replicas);
+  problems.push(...d.problems, ...v.problems, ...rep.problems);
   if (problems.length) return { text: '', problems };
 
   const health = o.healthCommand?.trim() || `wget -q -T 5 -O /dev/null http://127.0.0.1:${o.port}${o.healthPath} || exit 1`;
@@ -179,7 +197,11 @@ export function renderCompose(o) {
   y.push('services:');
   y.push(`  ${o.app}:`);
   y.push(`    image: ${q(image)}`);
-  y.push(`    container_name: ${q(o.app)}`);
+  if (rep.replicas === null) y.push(`    container_name: ${q(o.app)}`);
+  else {
+    y.push('    deploy:');
+    y.push(`      replicas: ${rep.replicas}`);
+  }
   y.push('    restart: unless-stopped');
   y.push('    expose:');
   y.push(`      - ${q(o.port)}`);
@@ -198,7 +220,12 @@ export function renderCompose(o) {
     for (const x of v.volumes) y.push(`      - ${q(`${x.bind ?? x.key}:${x.target}${x.mode ? `:${x.mode}` : ''}`)}`);
   }
   y.push('    networks:');
-  y.push('      - traefik-global');
+  if (rep.replicas === null) y.push('      - traefik-global');
+  else {
+    y.push('      traefik-global:');
+    y.push('        aliases:');
+    y.push(`          - ${q(o.app)}`);
+  }
   y.push('networks:');
   y.push('  traefik-global:');
   y.push('    external: true');
@@ -213,7 +240,7 @@ export function renderCompose(o) {
       y.push('    external: true');
     }
   }
-  return { text: `${y.join('\n')}\n`, problems: [], volumes: named.map((x) => x.name), canonical: d.canonical };
+  return { text: `${y.join('\n')}\n`, problems: [], volumes: named.map((x) => x.name), canonical: d.canonical, replicas: rep.replicas };
 }
 
 function fromEnv() {
@@ -230,6 +257,7 @@ function fromEnv() {
     volumes: e.VOLUMES,
     envFile: e.ENV_FILE,
     priority: Number(e.PRIORITY || 0),
+    replicas: e.REPLICAS,
   };
 }
 
@@ -289,11 +317,21 @@ function main(argv) {
     console.log(parseDomains(process.env.DOMAINS).canonical);
     return 0;
   }
+  if (cmd === 'replicas') {
+    // What deploy.sh branches on: the number, or nothing for the one named container.
+    const r = parseReplicas(process.env.REPLICAS);
+    if (r.problems.length) {
+      for (const p of r.problems) console.error(`::error::${p}`);
+      return 1;
+    }
+    console.log(r.replicas ?? '');
+    return 0;
+  }
   if (cmd === 'www') {
     console.log(parseDomains(process.env.DOMAINS).www.length ? 'yes' : 'no');
     return 0;
   }
-  console.error('usage: render.mjs env <file> | github-env <file> | compose | volumes | canonical | www');
+  console.error('usage: render.mjs env <file> | github-env <file> | compose | volumes | canonical | www | replicas');
   return 2;
 }
 
