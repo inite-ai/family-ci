@@ -35,6 +35,14 @@ inputs:
   username:
     required: false
     default: ${{ github.actor }}
+  lock:
+    description: Optional. A lock file on the host that its heavy jobs take turns on (flock). The pulls wait for it and hold it until they end; a file that does not exist yet is skipped with a warning.
+    required: false
+    default: ''
+  lock-wait:
+    description: Seconds to wait for the lock before the step fails without pulling.
+    required: false
+    default: '600'
 runs:
   using: composite
   steps:
@@ -43,5 +51,7 @@ runs:
         PULL_IMAGES: ${{ inputs.images }}
         PULL_TOKEN: ${{ inputs.token }}
         PULL_USER: ${{ inputs.username }}
+        PULL_LOCK: ${{ inputs.lock }}
+        PULL_LOCK_WAIT: ${{ inputs.lock-wait }}
         PULL_SCRIPT: ${{ github.action_path }}/pull.sh
       run: bash "$PULL_SCRIPT"

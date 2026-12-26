@@ -217,7 +217,7 @@ describe('the shared build and deploy follow the rule', () => {
 describe('ghcr-pull: the host pulls with the run\'s token and keeps nothing of it', () => {
   const script = path.join(shared, '.github/actions/ghcr-pull/pull.sh');
   /** Runs pull.sh with a `docker` that records its calls; `deny`: a reference the registry refuses. */
-  function run(images, { token = 'tok-123', deny = '' } = {}) {
+  function run(images, { token = 'tok-123', deny = '', lock = null, busy = false } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inite-ghcr-pull-'));
     made.push(dir);
     const bin = path.join(dir, 'bin');
@@ -239,9 +239,13 @@ esac
 `,
       { mode: 0o755 },
     );
+    // A `flock` of the test's own (macOS has none): records the call in the same log, refuses when `busy`.
+    fs.writeFileSync(path.join(bin, 'flock'), `#!/bin/sh\nprintf 'flock %s\\n' "$*" >> "${log}"\n${busy ? 'exit 1' : 'exit 0'}\n`, { mode: 0o755 });
+    const lockFile = path.join(dir, 'heavy.lock');
+    if (lock === 'there') fs.writeFileSync(lockFile, '');
     const r = spawnSync('bash', [script], {
       encoding: 'utf8',
-      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, RUNNER_TEMP: tmp, PULL_IMAGES: images, PULL_TOKEN: token, PULL_USER: 'someone' },
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, RUNNER_TEMP: tmp, PULL_IMAGES: images, PULL_TOKEN: token, PULL_USER: 'someone', ...(lock ? { PULL_LOCK: lockFile, PULL_LOCK_WAIT: '45' } : {}) },
     });
     const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
     const cfgs = fs.existsSync(`${log}.cfg`) ? fs.readFileSync(`${log}.cfg`, 'utf8').trim().split('\n') : [];
@@ -283,6 +287,33 @@ esac
       assert.match(r.stdout, why, bad);
       assert.deepEqual(r.calls, [], `${bad}: docker is not called`);
     }
+  });
+  it('with a lock file named, the pulls wait for the host\'s heavy lock first', () => {
+    const r = run('ghcr.io/inite-ai/site:0123abc', { lock: 'there' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.calls.map((c) => c.replace(/--config \S+/, '--config CFG')), [
+      'flock -w 45 8',
+      'context inspect --format {{.Endpoints.docker.Host}}',
+      '--config CFG pull -q ghcr.io/inite-ai/site:0123abc',
+    ]);
+  });
+  it('a lock that stays busy fails the step before anything is pulled', () => {
+    const r = run('ghcr.io/inite-ai/site:0123abc', { lock: 'there', busy: true });
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /heavy\.lock was busy for 45 s: nothing was pulled/);
+    assert.deepEqual(r.calls, ['flock -w 45 8'], 'docker is not called');
+  });
+  it('a lock file the host has not made yet is a warning, and the pull goes on', () => {
+    const r = run('ghcr.io/inite-ai/site:0123abc', { lock: 'absent' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /::warning::\S+heavy\.lock is missing or not writable/);
+    assert.ok(r.calls.every((c) => !c.startsWith('flock')));
+    assert.ok(r.calls.some((c) => c.endsWith('pull -q ghcr.io/inite-ai/site:0123abc')));
+  });
+  it('a refused reference never waits for the lock', () => {
+    const r = run('ghcr.io/inite-ai/site:latest', { lock: 'there' });
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.calls, []);
   });
   it('no token is a clear refusal', () => {
     const r = run('ghcr.io/inite-ai/site:0123abc', { token: '' });

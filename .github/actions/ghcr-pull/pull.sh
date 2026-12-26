@@ -5,6 +5,8 @@
 #   PULL_IMAGES  references, whitespace separated: ghcr.io/inite-ai/<name>:<tag>
 #   PULL_TOKEN   the job's GITHUB_TOKEN (packages: read)
 #   PULL_USER    any name; ghcr.io reads the token
+#   PULL_LOCK   optional: the lock file the host's heavy jobs take turns on
+#                (flock); the pulls wait for it, up to PULL_LOCK_WAIT seconds
 #
 # The token is written to a Docker config directory of this run's own
 # (`docker --config`), removed when the script ends, however it ends. There
@@ -41,6 +43,22 @@ for ref in $PULL_IMAGES; do
   refs+=("$ref")
 done
 [ "${#refs[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
+
+# A host whose heavy jobs take turns (a deploy's pull and recreate, a
+# training run, a compaction: one at a time, or a small box runs out of
+# memory) names its lock file. Unpacking layers is such a job, so the pulls
+# wait for the lock and hold it until this script ends. A host that has not
+# made the file yet is pulled on without it, with a warning: the deploy that
+# creates the file is itself a deploy. Checked after the references, so a
+# refused reference never waits.
+if [ -n "${PULL_LOCK:-}" ]; then
+  if [ -w "$PULL_LOCK" ]; then
+    exec 8>>"$PULL_LOCK"
+    flock -w "${PULL_LOCK_WAIT:-600}" 8 || { echo "::error::$PULL_LOCK was busy for ${PULL_LOCK_WAIT:-600} s: nothing was pulled"; exit 1; }
+  else
+    echo "::warning::$PULL_LOCK is missing or not writable; pulling without the lock"
+  fi
+fi
 
 if [ -z "${DOCKER_HOST:-}" ]; then
   host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)
