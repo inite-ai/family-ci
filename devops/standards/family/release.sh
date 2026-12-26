@@ -50,7 +50,9 @@ fi
 workflows=$($std deploy-workflows)
 first_wf=$(echo "$workflows" | head -1)
 
-git fetch -q origin main --tags
+# --force: a repo may carry a moving tag (deployed-prod). Without it the fetch
+# fails with "would clobber existing tag" and the release stops with no message.
+git fetch -q origin main --tags --force || { echo "release: cannot fetch origin main and its tags" >&2; exit 1; }
 head=$(git rev-parse origin/main)
 last=$(gh release list --repo "$REPO" --limit 1 --exclude-drafts --exclude-pre-releases --json tagName -q '.[0].tagName' 2>/dev/null || true)
 
