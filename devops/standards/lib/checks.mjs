@@ -33,7 +33,7 @@ import { SEO_RULES } from './seo-rules.mjs';
 import { SHELL_RULES } from './shell-rules.mjs';
 import { TIMER_RULES } from './timer-rules.mjs';
 import { UI_RULES } from './ui-rules.mjs';
-import { VISIBILITY_RULES } from './visibility.mjs';
+import { slugOf, VISIBILITY_RULES } from './visibility.mjs';
 import { DEAD_CODE_RULES } from './dead-code.mjs';
 import { STATES_RULES } from './states-rules.mjs';
 import { deployProblems, jobIds, sharedCalls, triggers } from './workflows.mjs';
@@ -385,6 +385,23 @@ export function warnsOnly(id, today = new Date().toISOString().slice(0, 10)) {
   return typeof from === 'string' && today < from;
 }
 
+/**
+ * family.json "adopted": a rule the family as a whole holds itself to now,
+ * whatever its "enforce" date (owner, 26.12.2026: private-image-registry, once
+ * 21 images ran from the registry, and one line per repo under "strict" would
+ * have been 21 pull requests). It fails in every repo, a new one included,
+ * and is no repo's debt. "except" names the repos that have not met it yet,
+ * each with the reason: there the rule keeps its "enforce" date, and a repo's
+ * own "strict" still makes it an error at once. The list only shrinks: a repo
+ * that has moved is struck from it.
+ * `name`: the repository's name (the part after the owner), or null.
+ */
+export function familyAdopted(id, name, family = FAMILY) {
+  if (!Object.hasOwn(family.adopted ?? {}, id)) return false;
+  const rule = family.adopted[id];
+  return !(name && Object.hasOwn(rule.except ?? {}, name));
+}
+
 /** Strict ids the ref had and the repo no longer lists. */
 export function strictLoosened(repo, against) {
   if (!against) return [];
@@ -415,7 +432,7 @@ export function newDebt(repo, against) {
 }
 
 /** Runs every rule for the repo's profile. */
-export function check(repo, { against = null, offline = false, only = null, today = new Date().toISOString().slice(0, 10) } = {}) {
+export function check(repo, { against = null, offline = false, only = null, today = new Date().toISOString().slice(0, 10), name = slugOf(repo.root)?.split('/')[1] ?? null } = {}) {
   // advisory: the rules whose problems are a warning in this repo for now (a
   // ratchet whose baseline the repo has not written yet).
   // urgent: the rules that fail now whatever their enforce date (no-private-vendor,
@@ -447,7 +464,7 @@ export function check(repo, { against = null, offline = false, only = null, toda
     const debtable = typeof rule.debtable === 'function' ? rule.debtable(problems) : rule.debtable !== false;
     let status = problems.length ? 'fail' : 'ok';
     if (owed && problems.length && debtable) status = 'debt';
-    else if (!owed && problems.length && (warnsOnly(rule.id, today) || ctx.advisory.has(rule.id)) && !strict.has(rule.id) && !ctx.urgent.has(rule.id)) status = 'warn';
+    else if (!owed && problems.length && (warnsOnly(rule.id, today) || ctx.advisory.has(rule.id)) && !strict.has(rule.id) && !familyAdopted(rule.id, name) && !ctx.urgent.has(rule.id)) status = 'warn';
     else if (owed && !problems.length) {
       status = 'fail';
       problems = [`paid: strike "${rule.id}" from the debt in ${CONFIG}`];
@@ -466,6 +483,12 @@ export function check(repo, { against = null, offline = false, only = null, toda
   for (const id of strict) {
     if (!RULES.some((r) => r.id === id)) strictProblems.push(`strict "${id}" names no rule`);
     else if (id in debt) strictProblems.push(`"${id}" is both strict and debt: a migrated product carries no debt for it`);
+  }
+  for (const id of Object.keys(FAMILY.adopted ?? {})) {
+    if (id in debt && familyAdopted(id, name)) strictProblems.push(`"${id}" is adopted by the family (family.json "adopted") and debt here: no repo carries debt for it`);
+    else if (name && Object.hasOwn(FAMILY.adopted[id].except ?? {}, name) && results.some((r) => r.id === id && r.status === 'ok')) {
+      ctx.notes.push(`${id}: this repo meets it now; strike "${name}" from family.json "adopted" in inite-shared`);
+    }
   }
   for (const id of strictLoosened(repo, against)) strictProblems.push(`strict "${id}" was struck: a rule a product adopted stays an error (the list only grows)`);
   if (strictProblems.length) results.push({ id: 'strict', status: 'fail', what: 'the strict list names rules and only grows', problems: strictProblems });

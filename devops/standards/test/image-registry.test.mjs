@@ -10,7 +10,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { check, FAMILY, RULES } from '../lib/checks.mjs';
+import { check, FAMILY, familyAdopted, RULES } from '../lib/checks.mjs';
 import { cacheProblem, composeFiles, hubImages, ID, registryProblems } from '../lib/image-registry.mjs';
 import { loadRepo } from '../lib/repo.mjs';
 
@@ -155,12 +155,52 @@ describe(`the rule ${ID}`, () => {
     assert.match(FAMILY.enforce[ID], /^\d{4}-\d{2}-\d{2}$/);
     assert.equal(FAMILY.introduced[ID], FAMILY.enforce[ID]);
   });
-  it('a repo on Docker Hub warns before the day and fails from it', () => {
+  it('is adopted by the family: a repo on Docker Hub fails now, a new repo too', () => {
+    assert.ok(FAMILY.adopted[ID]);
     const dir = repoWith({ '.github/workflows/deploy.yml': HUB_WORKFLOW });
-    const before = ruleOf(dir, { today: '2026-12-26' });
-    assert.equal(before.status, 'warn');
-    assert.equal(before.problems.length, 3);
-    assert.equal(ruleOf(dir, { today: FAMILY.enforce[ID] }).status, 'fail');
+    const moved = ruleOf(dir, { today: '2026-12-26', name: 'initerent' });
+    assert.equal(moved.status, 'fail');
+    assert.equal(moved.problems.length, 3);
+    assert.equal(ruleOf(dir, { today: '2026-12-26', name: 'a-repo-nobody-listed' }).status, 'fail');
+    // No origin remote, so no name: held to the rule like any other.
+    assert.equal(ruleOf(dir, { today: '2026-12-26' }).status, 'fail');
+  });
+  it('a repo named in "except" keeps the date: a warning before the day, a failure from it', () => {
+    const [name] = Object.keys(FAMILY.adopted[ID].except);
+    const dir = repoWith({ '.github/workflows/deploy.yml': HUB_WORKFLOW });
+    assert.equal(ruleOf(dir, { today: '2026-12-26', name }).status, 'warn');
+    assert.equal(ruleOf(dir, { today: FAMILY.enforce[ID], name }).status, 'fail');
+    const strict = repoWith({ '.github/workflows/deploy.yml': HUB_WORKFLOW, '.inite/standards.json': JSON.stringify({ profile: 'node', strict: [ID] }) });
+    assert.equal(ruleOf(strict, { today: '2026-12-26', name }).status, 'fail');
+  });
+  it('every exception is a family repo with its reason, and the list is read by name', () => {
+    const repos = new Set(FAMILY.repos.map((r) => r.repo));
+    for (const [name, reason] of Object.entries(FAMILY.adopted[ID].except)) {
+      assert.ok(repos.has(name), `${name} is not a family repo`);
+      assert.ok(typeof reason === 'string' && reason.length >= 20, `${name} needs its reason`);
+    }
+    const family = { adopted: { x: { except: { late: 'has not moved yet, see its pull request' } } } };
+    assert.equal(familyAdopted('x', 'late', family), false);
+    assert.equal(familyAdopted('x', 'moved', family), true);
+    assert.equal(familyAdopted('x', null, family), true);
+    assert.equal(familyAdopted('y', 'moved', family), false);
+    assert.equal(familyAdopted('toString', 'moved', { adopted: { x: {} } }), false);
+  });
+  it('an adopted rule is no repo\'s debt, except where it is excepted', () => {
+    const cfg = JSON.stringify({ profile: 'node', debt: { [ID]: 'the deploy still reads Docker Hub' } });
+    const dir = repoWith({ '.github/workflows/deploy.yml': HUB_WORKFLOW, '.inite/standards.json': cfg });
+    const all = (name) => check(loadRepo(dir), { offline: true, only: [ID], today: '2026-12-26', name }).results;
+    assert.ok(all('initerent').find((r) => r.id === 'strict').problems.some((p) => /adopted by the family/.test(p)));
+    const [late] = Object.keys(FAMILY.adopted[ID].except);
+    assert.equal(all(late).find((r) => r.id === 'strict'), undefined);
+    assert.equal(all(late).find((r) => r.id === ID).status, 'debt');
+  });
+  it('an excepted repo that has moved is told to strike itself', () => {
+    const [late] = Object.keys(FAMILY.adopted[ID].except);
+    const dir = repoWith({ '.github/workflows/deploy.yml': GHCR_WORKFLOW });
+    const { notes } = check(loadRepo(dir), { offline: true, only: [ID], today: '2026-12-26', name: late });
+    assert.ok(notes.some((n) => n.includes(`strike "${late}"`)));
+    assert.deepEqual(check(loadRepo(dir), { offline: true, only: [ID], today: '2026-12-26', name: 'initerent' }).notes, []);
   });
   it('a repo that moved passes, and may hold itself to the rule at once', () => {
     const dir = repoWith({ '.github/workflows/deploy.yml': GHCR_WORKFLOW, '.inite/standards.json': JSON.stringify({ profile: 'node', strict: [ID] }) });

@@ -399,6 +399,16 @@ in a repo's `"strict": ["ui-no-emoji", ...]` it fails there now (owner,
 migrated; the family date is the backstop). A strict id names a rule, is
 never debt at the same time, and is never struck: the list only grows.
 
+`adopted` in family.json is the same step taken by the family at once
+(owner, 26.12.2026): a rule named there fails now in every repo, a new one
+included, and is no repo's debt. Its `except` names the repos that have not
+met it yet, each with the reason (a pull request, a decision that is open);
+there the rule keeps its `enforce` date, the repo may still name it as debt
+until `introduced`, and the repo's own `"strict"` still makes it an error at
+once. The list only shrinks: `check` in an excepted repo that meets the rule
+says to strike it. It exists because one line under `"strict"` in each of
+twenty repos is twenty pull requests for one decision.
+
 ## Copy: no slop (`copy-no-slop`, `copy-slop-record`)
 
 What a product says is held to the owner's rules on copy (23.11.2026): the
@@ -589,9 +599,10 @@ reads every workflow, composite action, deploy script and compose file:
 - a line that is right as it stands says so on the line or the one above:
   `# image-registry: <reason>`.
 
-A warning until 15.01.2027, then a failure unless named as debt; a repo that
-has moved adds `private-image-registry` to `"strict"` in
-`.inite/standards.json` and is held to it at once.
+Adopted by the family on 26.12.2026 (family.json `adopted`): it fails now in
+every repo except the ones listed there, which have not finished the move.
+For those it is a warning until 15.01.2027, then a failure unless named as
+debt.
 
 ## API errors: application/problem+json
 

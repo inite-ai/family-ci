@@ -84,6 +84,18 @@
   "single-infra-client": "2027-01-31",
   "infra-client-process-wide": "2027-01-31"
  },
+ "adopted": {
+  "private-image-registry": {
+   "since": "2026-12-26",
+   "except": {
+    "content-generator": "the move is inite-ai/content-generator#92, gated and not merged yet",
+    "initeai-landing": "the move is inite-ai/initeai-landing#2018, green and waiting for its turn in the queue",
+    "inite-brain-service": "production moves with inite-ai/inite-brain-service#1141; the public release image and the quickstart file stay on Docker Hub until decision D2",
+    "inite-billing-service": "production moves with inite-ai/inite-billing-service#443; the public release image and the quickstart file stay on Docker Hub until decision D2",
+    "inite-auth-service": "production moves with inite-ai/inite-auth-service#466; the public release image and the quickstart file stay on Docker Hub until decision D2"
+   }
+  }
+ },
  "runtimeConfig": {
   "_why": "Owner's decision 16.11.2026: what can change is changed at runtime (@inite/runtime-config), not at build or release. These are the only exceptions, each with its reason (lib/runtime-config-rules.mjs).",
   "buildTime": {
